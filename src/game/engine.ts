@@ -433,7 +433,6 @@ function finalizeMatchStart(
     state,
     soundEffect: 'reload',
     soundDelayMs: 250,
-    secondarySoundEffect: 'shell_drop',
     voiceCue: {
       clipId: pickRandom(['match_start_1', 'match_start_2'], rng),
     },
@@ -855,7 +854,6 @@ export function applyPendingTransition(
       state.phase === 'playing' && state.players[state.currentTurn].isBot,
     soundEffect: 'reload',
     soundDelayMs: 250,
-    secondarySoundEffect: 'shell_drop',
     voiceCue: {
       clipId: pickRandom(['reload_1', 'reload_2', 'reload_3'], rng),
     },
@@ -947,7 +945,6 @@ export function setPlayerReadyForNextRound(
       state.phase === 'playing' && state.players[state.currentTurn].isBot,
     soundEffect: 'reload',
     soundDelayMs: 450,
-    secondarySoundEffect: 'shell_drop',
     voiceCue: {
       clipId: pickRandom(['next_round_1', 'next_round_2'], rng),
     },
@@ -1200,6 +1197,8 @@ export function shootShotgun(
     soundEffect: shell === 'live' ? 'live_shot' : 'blank_shot',
     // Synced precisely with the 20fps GIF suspense aim phase (36 frames * 50ms = 1800ms) so SFX hits right on muzzle blast / dry click!
     soundDelayMs: 1800,
+    secondarySoundEffect: 'shell_drop',
+    secondarySoundDelayMs: shell === 'live' ? 3100 : 2350,
     voiceCue,
     ttsNarration,
   };
@@ -1377,8 +1376,6 @@ export function useItem(
       soundEffect = 'item_beer';
       soundDelayMs = 1400;
       if (ejected) {
-        secondarySoundEffect = 'shell_drop';
-        secondarySoundDelayMs = 2250;
         ejectedShell = ejected;
         state.spentShells.push(ejected);
         const shellLabel = ejected === 'live' ? 'đạn đỏ' : 'đạn xanh';

@@ -248,37 +248,64 @@ export function buildBoardPayloadWithMeta(
       '-# Bạn có thể dùng `/coquay rank` để xem 8 bậc hạng, `/coquay bxh` để xem bảng xếp hạng, hoặc bấm **Tái Đấu** để chơi thêm ván mới.'
     );
   } else {
-    // Playing phase: scannable, clear header
+    // Playing phase: hide ALL outcome details (feed, next turn, shell count, status flags)
+    // while a play-once animation GIF is playing (`lockControls === true`) so nothing leaks before the GIF plays out!
     const titlePrefix =
       state.maxRounds === 1
         ? `TRẬN 1 HIỆP${isHealthLocked ? ' · KHÓA MÁU' : ''}`
         : `HIỆP ${state.round}/${state.maxRounds}${isHealthLocked ? ' · KHÓA MÁU' : ''}`;
 
-    const ammoLine = [
-      `${pxText('px_shell_unk', '[BĂNG ĐẠN]')} **Còn ${rem.total} viên**`,
-      state.barrelSawed ? `${pxText('px_x2', '[X2]')} **NÒNG ĐÃ CƯA (2 TIM)**` : null,
-    ]
-      .filter(Boolean)
-      .join(' · ');
+    if (opts?.lockControls) {
+      const vis = state.lastVisual;
+      const actor = state.players[vis.actorSeat] ?? activePlayer;
+      if (vis.kind === 'fire_live' || vis.kind === 'fire_blank') {
+        lines.push(
+          `### ${pxText('px_fire', '[ĐANG ĐẤU]')} ${titlePrefix} — ${actor.name.toUpperCase()} ĐANG BÓP CÒ`
+        );
+        lines.push(`-# Theo dõi kết quả trên bàn chơi...${voiceTag}`);
+      } else if (vis.kind === 'reload' || vis.kind === 'round_clear') {
+        lines.push(
+          `### ${pxText('px_fire', '[ĐANG ĐẤU]')} ${titlePrefix} — ĐANG PHÁT ĐỒ & NẠP ĐẠN`
+        );
+        lines.push(`-# Nhìn kỹ khay đạn để tự đếm số đạn đỏ và đạn xanh...${voiceTag}`);
+      } else if (vis.kind === 'item_use' || vis.kind === 'adrenaline_steal') {
+        lines.push(
+          `### ${pxText('px_fire', '[ĐANG ĐẤU]')} ${titlePrefix} — ${actor.name.toUpperCase()} ĐANG DÙNG ĐỒ`
+        );
+        lines.push(`-# Theo dõi diễn biến trên bàn chơi...${voiceTag}`);
+      } else {
+        lines.push(
+          `### ${pxText('px_fire', '[ĐANG ĐẤU]')} ${titlePrefix} — ĐANG XỬ LÝ LƯỢT CHƠI`
+        );
+        lines.push(`-# Theo dõi trên bàn chơi...${voiceTag}`);
+      }
+    } else {
+      const ammoLine = [
+        `${pxText('px_shell_unk', '[BĂNG ĐẠN]')} **Còn ${rem.total} viên**`,
+        state.barrelSawed ? `${pxText('px_x2', '[X2]')} **NÒNG ĐÃ CƯA (2 TIM)**` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
 
-    const statusNotes = state.players
-      .filter((p) => p.hp > 0 && (p.cuffed || p.jammed))
-      .map((p) => {
-        const flags = [
-          p.cuffed ? `${pxText('px_cuffed', '[CÒNG]')} ${p.name}` : null,
-          p.jammed ? `${pxText('px_jam', '[PHÁ SÓNG]')} ${p.name}` : null,
-        ].filter(Boolean);
-        return flags.join(' ');
-      })
-      .join(' · ');
+      const statusNotes = state.players
+        .filter((p) => p.hp > 0 && (p.cuffed || p.jammed))
+        .map((p) => {
+          const flags = [
+            p.cuffed ? `${pxText('px_cuffed', '[CÒNG]')} ${p.name}` : null,
+            p.jammed ? `${pxText('px_jam', '[PHÁ SÓNG]')} ${p.name}` : null,
+          ].filter(Boolean);
+          return flags.join(' ');
+        })
+        .join(' · ');
 
-    lines.push(
-      `### ${pxText('px_fire', '[ĐANG ĐẤU]')} ${titlePrefix} — LƯỢT CỦA ${activePlayer.name.toUpperCase()}`
-    );
-    lines.push(
-      `${ammoLine}  ·  ${rankModeTag}${statusNotes ? `  ·  ${statusNotes}` : ''}${voiceTag}`
-    );
-    lines.push(formatNewestFirstFeed(state.feed, 2));
+      lines.push(
+        `### ${pxText('px_fire', '[ĐANG ĐẤU]')} ${titlePrefix} — LƯỢT CỦA ${activePlayer.name.toUpperCase()}`
+      );
+      lines.push(
+        `${ammoLine}  ·  ${rankModeTag}${statusNotes ? `  ·  ${statusNotes}` : ''}${voiceTag}`
+      );
+      lines.push(formatNewestFirstFeed(state.feed, 2));
+    }
   }
 
   const components = buildBoardComponents(state, opts);

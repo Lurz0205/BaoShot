@@ -1293,7 +1293,7 @@ function appendShellShuffleFrames(
  */
 function renderReloadGif(sprites: SpriteLibrary, state: GameState): RenderedBoardMedia {
   const frames: GifFrameInput[] = [];
-  const { rackStartMs, trayDropMs } = appendShellShuffleFrames(
+  const { rackStartMs } = appendShellShuffleFrames(
     frames,
     sprites,
     state,
@@ -1311,7 +1311,6 @@ function renderReloadGif(sprites: SpriteLibrary, state: GameState): RenderedBoar
     fps: Math.round(1000 / FRAME_MS_ACTION),
     durationMs: sumFrameDuration(frames),
     sfxSyncOffsetMs: rackStartMs,
-    secondarySfxOffsetMs: trayDropMs,
   };
 }
 
@@ -1362,7 +1361,7 @@ function renderRoundClearGif(sprites: SpriteLibrary, state: GameState): Rendered
   }
 
   // Followed immediately by Public Item Deal + Hardcore Shell Reload & Shuffle!
-  const { rackStartMs, trayDropMs } = appendShellShuffleFrames(
+  const { rackStartMs } = appendShellShuffleFrames(
     frames,
     sprites,
     state,
@@ -1380,7 +1379,6 @@ function renderRoundClearGif(sprites: SpriteLibrary, state: GameState): Rendered
     fps: Math.round(1000 / FRAME_MS_ACTION),
     durationMs: sumFrameDuration(frames),
     sfxSyncOffsetMs: rackStartMs,
-    secondarySfxOffsetMs: trayDropMs,
   };
 }
 
@@ -1564,6 +1562,7 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
     fps: Math.round(1000 / FRAME_MS_ACTION),
     durationMs: sumFrameDuration(frames),
     sfxSyncOffsetMs: 36 * FRAME_MS_ACTION,
+    secondarySfxOffsetMs: 62 * FRAME_MS_ACTION,
   };
 }
 
@@ -1675,6 +1674,7 @@ function renderFireBlankGif(sprites: SpriteLibrary, state: GameState): RenderedB
     fps: Math.round(1000 / FRAME_MS_ACTION),
     durationMs: sumFrameDuration(frames),
     sfxSyncOffsetMs: 36 * FRAME_MS_ACTION,
+    secondarySfxOffsetMs: 47 * FRAME_MS_ACTION,
   };
 }
 

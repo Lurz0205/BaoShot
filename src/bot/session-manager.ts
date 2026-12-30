@@ -216,8 +216,7 @@ export class GameSessionManager {
     if (isReloadCutscene) {
       // Reload & Round Clear GIFs show Item Deal + Shell Tray + Shuffle BEFORE Stage 3 shotgun rack:
       // 1) speak opening narration right as GIF appears
-      // 2) play shell_drop.ogg when shells start dropping onto the steel tray
-      // 3) play reload.ogg right on Stage 3 shotgun rack!
+      // 2) play reload.ogg right on Stage 3 shotgun rack!
       const rackOffsetMs = media?.sfxSyncOffsetMs ?? res.soundDelayMs ?? 0;
       const trayDropMs = media?.secondarySfxOffsetMs ?? res.secondarySoundDelayMs;
       this.voice.scheduleSyncedAudio(state.guildId, {
