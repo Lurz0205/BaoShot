@@ -26,9 +26,9 @@ const NATIVE_W = 320;
 const NATIVE_H = 200;
 const OUTPUT_SCALE = 2;
 
-// 16.7 FPS (60ms/frame) action & 14.3 FPS (70ms/frame) idle — silky smooth motion on Discord + Render Free!
-const FRAME_MS_ACTION = 60; // 16.67 fps
-const FRAME_MS_IDLE = 70; // 14.29 fps
+// 20 FPS (50ms/frame) action & 16.7 FPS (60ms/frame) idle — ultra-fluid motion on Discord!
+const FRAME_MS_ACTION = 50; // 20 fps
+const FRAME_MS_IDLE = 60; // 16.67 fps
 
 // Play-once vs infinite loop repeat values for gifenc
 const GIF_LOOP_FOREVER = 0;
@@ -401,7 +401,8 @@ function drawTopHeader(surface: PixelSurface, state: GameState, suddenDeath: boo
   surface.text(roundLabel, 6, 6, suddenDeath ? COL_DANGER_RED : COL_AMBER);
 
   const rem = getRemainingCounts(state);
-  const rackText = `${state.rackLiveTotal} ĐỎ / ${state.rackBlankTotal} XANH (CÒN ${rem.total})`;
+  // Hardcore rule: NEVER spoil Red/Blue counts on the HUD — players must count shells visually!
+  const rackText = `BUỒNG ĐẠN: CÒN ${rem.total} VIÊN`;
   surface.text(rackText, 160, 6, COL_WHITE, { align: 'center' });
 
   const rightTag = state.isRanked
@@ -447,6 +448,9 @@ function buildConciseBoardStatus(state: GameState): string {
     return `ĐẠN ĐỎ! ${shortTickerName(victim?.name ?? '', 78)} MẤT -${dmg} TIM${vis.sawed ? ' (X2!)' : ''}`;
   }
   if (vis.kind === 'fire_blank') {
+    if (vis.actorSeat === vis.targetSeat) {
+      return `ĐẠN XANH! ${activeName} TỰ BẮN - GIỮ LƯỢT!`;
+    }
     return `ĐẠN XANH (GIẢ) - ĐỔI LƯỢT: ${activeName}`;
   }
   if (state.barrelSawed) {
@@ -591,7 +595,7 @@ function buildBaseCombatFrame(
  */
 function renderLobbyGif(sprites: SpriteLibrary, state: GameState): RenderedBoardMedia {
   const frames: GifFrameInput[] = [];
-  const totalFrames = 14;
+  const totalFrames = 20;
   const readyCount = getReadyCount(state);
   const maxP = state.maxPlayers;
   const isMulti = state.mode === 'multi' && maxP >= 3;
@@ -785,7 +789,220 @@ function renderLobbyGif(sprites: SpriteLibrary, state: GameState): RenderedBoard
 }
 
 /**
- * Shared 3-stage Shell Reload & Shuffle frame builder (used by both Reload Rack and Round Clear!).
+ * Stage 0 (2.20s @ 20 FPS): Public Supply Crate Item Dealing Showcase!
+ * Plays at the start of EVERY round and EVERY reload so ALL players can clearly see
+ * every item dealt to every player on the table!
+ */
+function appendItemDealFrames(
+  frames: GifFrameInput[],
+  sprites: SpriteLibrary,
+  state: GameState
+): void {
+  const dealtEntries = (state.lastVisual.dealtItems ?? []).filter((d) => d.items.length > 0);
+  if (dealtEntries.length === 0) return;
+
+  const isMulti = state.players.length >= 3;
+  const crateX = 18;
+  const crateY = 26;
+  const crateW = 284;
+  const crateH = 146;
+
+  const dealBase = buildBaseCombatFrame(sprites, state, {
+    hideGun: true,
+    hideAmmoStrip: true,
+    tickerText: 'PHÁT ĐỒ TIẾP TẾ - MỌI NGƯỜI XEM ĐỒ MỚI!',
+    tickerAccent: COL_CRT_GREEN,
+  });
+  dealBase.fillRect(0, 20, NATIVE_W, 158, [4, 6, 10, 148]);
+
+  const totalFrames = 44; // 44 * 50ms = 2.20s @ 20 FPS
+  for (let f = 0; f < totalFrames; f++) {
+    const pulse = f % 8 < 4;
+    const s = dealBase.clone();
+
+    s.drawPanel(crateX, crateY, crateW, crateH, {
+      bg: [9, 13, 19, 248],
+      border: pulse ? COL_CRT_GREEN : COL_AMBER,
+      accent: COL_AMBER,
+    });
+
+    s.text('PHÁT VẬT PHẨM TIẾP TẾ', 160, crateY + 7, COL_AMBER, { align: 'center' });
+    s.fillRect(crateX + 12, crateY + 19, crateW - 24, 1, [48, 60, 74, 255]);
+
+    if (!isMulti) {
+      // 2-Player large side-by-side supply cards
+      const colW = 128;
+      const colH = 104;
+      const colY = crateY + 24;
+      const colXs = [crateX + 10, crateX + 146];
+
+      for (let pIdx = 0; pIdx < Math.min(2, state.players.length); pIdx++) {
+        const player = state.players[pIdx];
+        const entry = dealtEntries.find((d) => d.seat === player.seat);
+        const items = entry?.items ?? [];
+        const cx = colXs[pIdx];
+        const accentCol = pIdx === 0 ? COL_CRT_GREEN : COL_CRT_CYAN;
+
+        s.drawPanel(cx, colY, colW, colH, {
+          bg: [13, 18, 26, 240],
+          border: items.length > 0 ? accentCol : COL_BORDER_STEEL,
+          accent: accentCol,
+        });
+
+        s.text(truncatePixelText(player.name, colW - 10, 1), cx + colW / 2, colY + 6, accentCol, {
+          align: 'center',
+        });
+        s.fillRect(cx + 8, colY + 17, colW - 16, 1, [38, 48, 60, 255]);
+
+        if (items.length === 0) {
+          s.text('TÚI ĐÃ ĐẦY!', cx + colW / 2, colY + 52, COL_MUTED, { align: 'center' });
+        } else {
+          const rowStep = Math.min(27, Math.floor(80 / items.length));
+          const startY = colY + 22 + Math.floor((80 - items.length * rowStep) / 2);
+
+          for (let i = 0; i < items.length; i++) {
+            const appearF = 6 + i * 6 + pIdx * 3;
+            if (f < appearF) continue;
+
+            const dropT = Math.min(1, (f - appearF + 1) / 4);
+            const dropY = Math.round((1 - dropT) * -14);
+            const isFresh = f >= appearF && f <= appearF + 4;
+            const meta = ITEM_CATALOG[items[i]];
+            const spr = sprites[meta.spriteKey];
+            const ry = startY + i * rowStep + dropY;
+
+            s.fillRect(cx + 6, ry, colW - 12, 22, isFresh ? [26, 52, 36, 245] : [18, 24, 34, 235]);
+            s.strokeRect(cx + 6, ry, colW - 12, 22, isFresh ? COL_CRT_GREEN : [52, 64, 80, 255], 1);
+
+            if (spr) {
+              const sc = Math.min(18 / spr.width, 18 / spr.height, 1);
+              const iw = Math.max(10, Math.round(spr.width * sc));
+              const ih = Math.max(10, Math.round(spr.height * sc));
+              s.blitScaled(spr, cx + 10 + Math.floor((18 - iw) / 2), ry + Math.floor((22 - ih) / 2), iw, ih);
+            }
+            s.text(truncatePixelText(meta.name, colW - 40, 1), cx + 32, ry + 7, COL_WHITE);
+          }
+        }
+      }
+    } else {
+      // 3-4 Player 2x2 supply grid
+      const cardW = 132;
+      const cardH = 50;
+      const positions = [
+        { x: crateX + 8, y: crateY + 23 },
+        { x: crateX + 144, y: crateY + 23 },
+        { x: crateX + 8, y: crateY + 77 },
+        { x: crateX + 144, y: crateY + 77 },
+      ];
+
+      for (let pIdx = 0; pIdx < Math.min(4, state.players.length); pIdx++) {
+        const player = state.players[pIdx];
+        const pos = positions[pIdx];
+        const entry = dealtEntries.find((d) => d.seat === player.seat);
+        const items = entry?.items ?? [];
+
+        s.drawPanel(pos.x, pos.y, cardW, cardH, {
+          bg: [13, 18, 26, 240],
+          border: player.hp > 0 ? COL_CRT_GREEN : [70, 34, 38, 255],
+        });
+        s.text(
+          truncatePixelText(player.name, cardW - 10, 1),
+          pos.x + cardW / 2,
+          pos.y + 4,
+          player.hp > 0 ? COL_CRT_GREEN : COL_MUTED,
+          { align: 'center' }
+        );
+
+        if (items.length === 0) {
+          s.text(player.hp <= 0 ? 'BỊ LOẠI' : 'TÚI ĐẦY', pos.x + cardW / 2, pos.y + 24, COL_MUTED, {
+            align: 'center',
+          });
+        } else if (items.length <= 2) {
+          // Spacious full-width rows (120px wide) -> crisp icon + FULL item name (zero truncation!)
+          const rowH = 15;
+          const rowGap = 2;
+          const blockH = items.length * rowH + (items.length - 1) * rowGap;
+          const startY = pos.y + 14 + Math.floor((33 - blockH) / 2);
+          for (let i = 0; i < items.length; i++) {
+            const appearF = 6 + pIdx * 3 + i * 5;
+            if (f < appearF) continue;
+            const dropT = Math.min(1, (f - appearF + 1) / 3);
+            const dropY = Math.round((1 - dropT) * -8);
+            const isFresh = f >= appearF && f <= appearF + 3;
+            const meta = ITEM_CATALOG[items[i]];
+            const spr = sprites[meta.spriteKey];
+            const rx = pos.x + 6;
+            const ry = startY + i * (rowH + rowGap) + dropY;
+            const rw = cardW - 12;
+
+            s.fillRect(rx, ry, rw, rowH, isFresh ? [26, 54, 36, 245] : [18, 24, 34, 235]);
+            s.strokeRect(rx, ry, rw, rowH, isFresh ? COL_CRT_GREEN : [52, 64, 80, 255], 1);
+            if (spr) {
+              const sc = Math.min(13 / spr.width, 13 / spr.height, 1);
+              const iw = Math.max(8, Math.round(spr.width * sc));
+              const ih = Math.max(8, Math.round(spr.height * sc));
+              s.blitScaled(
+                spr,
+                rx + 3 + Math.floor((13 - iw) / 2),
+                ry + Math.floor((rowH - ih) / 2),
+                iw,
+                ih
+              );
+            }
+            s.text(truncatePixelText(meta.name, rw - 22, 1), rx + 19, ry + 4, COL_WHITE, {
+              shadow: false,
+            });
+          }
+        } else {
+          // 3+ items in 4P Multi: crisp 2x2 icon badges inside the quadrant
+          const cols = 2;
+          const cellW = 58;
+          const cellH = 15;
+          for (let i = 0; i < Math.min(4, items.length); i++) {
+            const appearF = 6 + pIdx * 2 + i * 4;
+            if (f < appearF) continue;
+            const isFresh = f >= appearF && f <= appearF + 3;
+            const meta = ITEM_CATALOG[items[i]];
+            const spr = sprites[meta.spriteKey];
+            const rx = pos.x + 6 + (i % cols) * (cellW + 4);
+            const ry = pos.y + 15 + Math.floor(i / cols) * (cellH + 2);
+            s.fillRect(rx, ry, cellW, cellH, isFresh ? [26, 54, 36, 245] : [18, 24, 34, 235]);
+            s.strokeRect(rx, ry, cellW, cellH, isFresh ? COL_CRT_GREEN : [52, 64, 80, 255], 1);
+            if (spr) {
+              s.blitScaled(spr, rx + 2, ry + 2, 11, 11);
+            }
+            s.text(truncatePixelText(meta.shortName, cellW - 16, 1), rx + 15, ry + 4, COL_WHITE, {
+              shadow: false,
+            });
+          }
+        }
+      }
+    }
+
+    const footerMsg =
+      f < 26 ? 'ĐANG PHÁT ĐỒ CHO TỪNG NGƯỜI CHƠI...' : 'CHUẨN BỊ MỞ KHAY ĐẠN - TẬP TRUNG ĐẾM!';
+    s.text(footerMsg, 160, crateY + crateH - 13, f >= 26 && pulse ? COL_AMBER : COL_WHITE, {
+      align: 'center',
+    });
+
+    // Subtle scanner sweep on opening frames
+    if (f < 8) {
+      const scanY = crateY + 20 + Math.round((f / 7) * (crateH - 36));
+      s.fillRect(crateX + 4, scanY, crateW - 8, 2, [72, 255, 118, 120]);
+    }
+
+    s.applyCrtScanlines(26);
+    frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
+  }
+}
+
+/**
+ * Hardcore 20 FPS Multi-Stage Item Deal + Shell Reload & Shuffle builder!
+ * - Stage 0 (2.20s): Public Item Dealing Showcase (every player watches items dealt!)
+ * - Stage 1 (3.80s): Slow warm-up + one-by-one Red/Blue shell drop + generous counting hold (ZERO numbers!)
+ * - Stage 2 (1.70s): Extended orbital shuffle + neon laser flipping shells to '?' (ZERO numbers!)
+ * - Stage 3 (1.00s): Heavy pump-action shotgun rack & ready settle!
+ * Total duration: 6.50s – 8.70s @ 20 FPS!
  */
 function appendShellShuffleFrames(
   frames: GifFrameInput[],
@@ -793,101 +1010,160 @@ function appendShellShuffleFrames(
   state: GameState,
   headerTitle = 'NẠP BĂNG ĐẠN MỚI'
 ): void {
+  // Stage 0: Show every newly dealt item clearly to ALL players!
+  appendItemDealFrames(frames, sprites, state);
+
   const totalShells = Math.max(2, state.rackLiveTotal + state.rackBlankTotal);
   const liveCount = state.rackLiveTotal;
-  const blankCount = state.rackBlankTotal;
 
-  const trayX = 64;
-  const trayY = 38;
-  const trayW = 192;
-  const trayH = 118;
+  const trayX = 48;
+  const trayY = 34;
+  const trayW = 224;
+  const trayH = 124;
 
-  const maxStep = 22;
-  const step = Math.min(maxStep, Math.floor((trayW - 24) / totalShells));
+  const maxStep = 24;
+  const step = Math.min(maxStep, Math.floor((trayW - 28) / totalShells));
   const rowW = (totalShells - 1) * step + 16;
   const baseShellX = trayX + Math.floor((trayW - rowW) / 2);
   const baseShellY = trayY + 52;
 
-  // Stage 1: Drop & showcase every red/blue shell clearly with generous read time (22 frames = 1.32s @ 16.7 FPS!)
+  // Stage 1: Warm-up (18f = 0.90s) + Slow one-by-one drop (28f = 1.40s) + Calm counting hold (30f = 1.50s) = 76 frames (3.80s)!
   const stage1Base = buildBaseCombatFrame(sprites, state, {
     hideGun: true,
     hideAmmoStrip: true,
-    tickerText: `NẠP BĂNG MỚI: ${liveCount} ĐẠN ĐỎ (THẬT) / ${blankCount} ĐẠN XANH (GIẢ)`,
+    tickerText: 'KHAY ĐẠN MỞ - TỰ ĐẾM SỐ ĐẠN ĐỎ & ĐẠN XANH!',
     tickerAccent: COL_AMBER,
   });
-  stage1Base.fillRect(0, 20, NATIVE_W, 158, [4, 6, 10, 132]);
+  stage1Base.fillRect(0, 20, NATIVE_W, 158, [4, 6, 10, 140]);
 
-  for (let f = 0; f < 22; f++) {
-    const pulse = f % 6 < 3;
+  const warmUpFrames = 18; // 0.90s extra buffer for slow connections BEFORE shells drop!
+  const dropSpanFrames = 28; // 1.40s staggered one-by-one drop
+  const holdFrames = 30; // 1.50s crystal-clear counting window
+  const stage1Total = warmUpFrames + dropSpanFrames + holdFrames; // 76 frames = 3.80s
+
+  for (let f = 0; f < stage1Total; f++) {
+    const pulse = f % 8 < 4;
     const s = stage1Base.clone();
     s.drawPanel(trayX, trayY, trayW, trayH, {
-      bg: [10, 14, 20, 246],
+      bg: [10, 14, 20, 248],
       border: pulse ? COL_AMBER : COL_CRT_GREEN,
       accent: COL_CRT_GREEN,
     });
 
     s.text(headerTitle, 160, trayY + 8, COL_AMBER, { align: 'center' });
-    s.text(`ĐẠN ĐỎ: ${liveCount}`, 112, trayY + 22, COL_DANGER_RED, { align: 'center' });
-    s.text('|', 160, trayY + 22, COL_MUTED, { align: 'center' });
-    s.text(`ĐẠN XANH: ${blankCount}`, 208, trayY + 22, COL_CRT_CYAN, { align: 'center' });
-    s.fillRect(trayX + 12, trayY + 34, trayW - 24, 1, [48, 58, 74, 255]);
-
-    for (let i = 0; i < totalShells; i++) {
-      const isLive = i < liveCount;
-      const appearFrame = Math.floor((i / totalShells) * 6);
-      if (f < appearFrame) continue;
-      const dropProgress = Math.min(1, (f - appearFrame + 1) / 3);
-      const dropOffsetY = Math.round((1 - dropProgress) * -20);
-      const bounceY = dropProgress === 1 && f === appearFrame + 2 ? 2 : 0;
-      const idleFloat = f >= 10 && f % 4 < 2 && i % 2 === (f % 8 < 4 ? 0 : 1) ? -1 : 0;
-      const sx = baseShellX + i * step;
-      const sy = baseShellY + dropOffsetY + bounceY + idleFloat;
-
-      s.blit(isLive ? sprites.shell_live : sprites.shell_blank, sx, sy);
-    }
-
-    s.text('GHI NHỚ SỐ ĐẠN TRƯỚC KHI XÁO!', 160, trayY + 98, pulse ? COL_WHITE : COL_AMBER, {
+    // Hardcore NO-SPOILER subtitle (ZERO counts written!)
+    const subLine =
+      f < warmUpFrames
+        ? 'TẬP TRUNG MẮT - CHUẨN BỊ ĐẾM ĐẠN!'
+        : f < warmUpFrames + dropSpanFrames
+          ? 'ĐANG THẢ ĐẠN LÊN KHAY - ĐẾM KỸ!'
+          : 'GHI NHỚ ĐẠN ĐỎ (THẬT) & XANH (GIẢ)!';
+    s.text(subLine, 160, trayY + 22, f < warmUpFrames ? COL_CRT_GREEN : COL_WHITE, {
       align: 'center',
     });
+    s.fillRect(trayX + 12, trayY + 34, trayW - 24, 1, [48, 58, 74, 255]);
 
-    s.applyCrtScanlines(28);
+    // Draw empty slot sockets on the steel tray so players see exact positions immediately
+    for (let i = 0; i < totalShells; i++) {
+      const sx = baseShellX + i * step;
+      s.fillRect(sx - 1, baseShellY + 2, 18, 28, [16, 21, 29, 220]);
+      s.strokeRect(sx - 1, baseShellY + 2, 18, 28, [42, 52, 66, 255], 1);
+    }
+
+    if (f >= warmUpFrames) {
+      const dropLocalF = f - warmUpFrames;
+      for (let i = 0; i < totalShells; i++) {
+        const isLive = i < liveCount;
+        const appearFrame = Math.floor((i / totalShells) * (dropSpanFrames - 4));
+        if (dropLocalF < appearFrame) continue;
+
+        const dropProgress = Math.min(1, (dropLocalF - appearFrame + 1) / 4);
+        const dropOffsetY = Math.round((1 - dropProgress) * -22);
+        const bounceY = dropProgress === 1 && dropLocalF === appearFrame + 3 ? 2 : 0;
+        const isLandingFlash = dropLocalF >= appearFrame + 2 && dropLocalF <= appearFrame + 5;
+        const sx = baseShellX + i * step;
+        const sy = baseShellY + dropOffsetY + bounceY;
+
+        // Crisp colored socket glow beneath each shell (no text numbers!)
+        s.strokeRect(
+          sx - 1,
+          baseShellY + 2,
+          18,
+          28,
+          isLandingFlash
+            ? COL_WHITE
+            : isLive
+              ? COL_DANGER_RED
+              : COL_CRT_CYAN,
+          1
+        );
+        s.blit(isLive ? sprites.shell_live : sprites.shell_blank, sx, sy);
+      }
+    }
+
+    // Bottom countdown bar during the counting hold so players know when shuffle begins
+    const barW = trayW - 44;
+    const barX = trayX + 22;
+    const barY = trayY + 94;
+    s.fillRect(barX, barY, barW, 6, [18, 24, 34, 255]);
+    s.strokeRect(barX, barY, barW, 6, COL_BORDER_STEEL, 1);
+    if (f < warmUpFrames) {
+      const p = f / Math.max(1, warmUpFrames - 1);
+      s.fillRect(barX + 1, barY + 1, Math.round((barW - 2) * p), 4, COL_CRT_GREEN);
+    } else if (f < warmUpFrames + dropSpanFrames) {
+      s.fillRect(barX + 1, barY + 1, barW - 2, 4, COL_AMBER);
+    } else {
+      const remP = 1 - (f - warmUpFrames - dropSpanFrames) / Math.max(1, holdFrames - 1);
+      s.fillRect(barX + 1, barY + 1, Math.max(0, Math.round((barW - 2) * remP)), 4, COL_DANGER_RED);
+    }
+
+    const hintText =
+      f < warmUpFrames
+        ? 'CHUẨN BỊ ĐẾM...'
+        : f < warmUpFrames + dropSpanFrames
+          ? 'ĐỎ = ĐẠN THẬT   |   XANH = ĐẠN GIẢ'
+          : 'SẮP XÁO KÍN - ĐẾM XONG CHƯA?!';
+    s.text(hintText, 160, trayY + 106, pulse ? COL_AMBER : COL_WHITE, { align: 'center' });
+
+    s.applyCrtScanlines(26);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
   }
 
-  // Stage 2: Extended smooth orbital physical shuffle + neon laser flipping shells to '?' (20 frames = 1.20s)
+  // Stage 2: Extended smooth orbital physical shuffle + neon laser flipping shells to '?' (34 frames = 1.70s @ 20 FPS!)
   const stage2Base = buildBaseCombatFrame(sprites, state, {
     hideGun: true,
     hideAmmoStrip: true,
-    tickerText: 'ĐANG XÁO NGẪU NHIÊN VÀO BUỒNG ĐẠN...',
+    tickerText: 'ĐANG XÁO NGẪU NHIÊN TOÀN BỘ BUỒNG ĐẠN...',
     tickerAccent: COL_CRT_GREEN,
   });
-  stage2Base.fillRect(0, 20, NATIVE_W, 158, [4, 6, 10, 132]);
+  stage2Base.fillRect(0, 20, NATIVE_W, 158, [4, 6, 10, 140]);
   stage2Base.drawPanel(trayX, trayY, trayW, trayH, {
-    bg: [10, 14, 20, 246],
+    bg: [10, 14, 20, 248],
     border: COL_CRT_GREEN,
     accent: COL_CRT_GREEN,
   });
   stage2Base.text('ĐANG XÁO NGẪU NHIÊN...', 160, trayY + 8, COL_CRT_GREEN, { align: 'center' });
-  stage2Base.text(`${liveCount} ĐỎ  +  ${blankCount} XANH  ->  ???`, 160, trayY + 22, COL_WHITE, {
+  stage2Base.text('XÁO KÍN BUỒNG ĐẠN  ->  ???', 160, trayY + 22, COL_WHITE, {
     align: 'center',
   });
   stage2Base.fillRect(trayX + 12, trayY + 34, trayW - 24, 1, [48, 58, 74, 255]);
 
-  for (let i = 0; i < 20; i++) {
-    const progress = i / 19;
+  const shuffleFrames = 34;
+  for (let i = 0; i < shuffleFrames; i++) {
+    const progress = i / (shuffleFrames - 1);
     const s = stage2Base.clone();
 
     const scanX = trayX + 14 + Math.round(progress * (trayW - 28));
 
     for (let idx = 0; idx < totalShells; idx++) {
       const isLive = idx < liveCount;
-      const angle = progress * Math.PI * 3.5 + idx * 1.15;
-      const ampX = Math.round(Math.sin(progress * Math.PI) * 16);
-      const ampY = Math.round(Math.sin(progress * Math.PI) * 9);
+      const angle = progress * Math.PI * 4.5 + idx * 1.15;
+      const ampX = Math.round(Math.sin(progress * Math.PI) * 18);
+      const ampY = Math.round(Math.sin(progress * Math.PI) * 10);
       const sx = baseShellX + idx * step + Math.round(Math.sin(angle) * ampX);
       const sy = baseShellY + Math.round(Math.cos(angle) * ampY);
 
-      const flippedToUnknown = sx + 8 <= scanX || progress >= 0.8;
+      const flippedToUnknown = sx + 8 <= scanX || progress >= 0.72;
       const spr = flippedToUnknown
         ? sprites.shell_unknown
         : isLive
@@ -897,25 +1173,25 @@ function appendShellShuffleFrames(
     }
 
     if (progress < 0.88) {
-      s.fillRect(scanX - 1, trayY + 38, 3, 54, [72, 255, 118, 175]);
-      s.fillRect(scanX, trayY + 38, 1, 54, [220, 255, 230, 240]);
+      s.fillRect(scanX - 1, trayY + 38, 3, 56, [72, 255, 118, 175]);
+      s.fillRect(scanX, trayY + 38, 1, 56, [220, 255, 230, 240]);
     }
 
-    const barW = trayW - 40;
+    const barW = trayW - 44;
     const fillW = Math.round(barW * progress);
-    s.fillRect(trayX + 20, trayY + 100, barW, 6, [22, 28, 36, 255]);
-    s.fillRect(trayX + 20, trayY + 100, fillW, 6, COL_CRT_GREEN);
-    s.strokeRect(trayX + 20, trayY + 100, barW, 6, COL_BORDER_STEEL, 1);
+    s.fillRect(trayX + 22, trayY + 104, barW, 6, [22, 28, 36, 255]);
+    s.fillRect(trayX + 22, trayY + 104, fillW, 6, COL_CRT_GREEN);
+    s.strokeRect(trayX + 22, trayY + 104, barW, 6, COL_BORDER_STEEL, 1);
 
     s.applyCrtScanlines(26);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
   }
 
-  // Stage 3: Pump-action shotgun kick + clean settled final frame (10 frames = 0.60s)
+  // Stage 3: Heavy pump-action shotgun kick + clean settled final frame (20 frames = 1.00s @ 20 FPS!)
   const activeName = shortTickerName(state.players[state.currentTurn]?.name ?? '', 78);
-  const kickOffsets = [0, -8, -5, 5, 3, -2, 1, 0, 0, 0];
+  const kickOffsets = [0, -3, -7, -10, -8, -4, 2, 6, 8, 5, 2, -2, -1, 1, 0, 0, 0, 0, 0, 0];
   for (let k = 0; k < kickOffsets.length; k++) {
-    const isFinal = k >= kickOffsets.length - 3;
+    const isFinal = k >= kickOffsets.length - 6;
     const s = buildBaseCombatFrame(sprites, state, {
       gunOffsetX: kickOffsets[k],
       bannerText: isFinal ? undefined : 'KÉO NÒNG - LÊN ĐẠN!',
@@ -925,7 +1201,7 @@ function appendShellShuffleFrames(
         : `ĐÃ XÁO XONG! LƯỢT MỞ BÁT: ${activeName}`,
       tickerAccent: COL_CRT_GREEN,
     });
-    if (k >= 1 && k <= 5 && sprites.vfx_reload_clink) {
+    if (k >= 2 && k <= 10 && sprites.vfx_reload_clink) {
       s.blitCentered(sprites.vfx_reload_clink, 160 + kickOffsets[k], 86, 1.15);
     }
     s.applyCrtScanlines(28);
@@ -937,7 +1213,7 @@ function appendShellShuffleFrames(
 }
 
 /**
- * 13.3 FPS PLAY-ONCE SHELL RELOAD & SHUFFLE GIF (27 frames @ 75ms, repeat = -1)!
+ * 20 FPS PLAY-ONCE ITEM DEAL + HARDCORE SHELL RELOAD & SHUFFLE GIF (6.5s–8.7s, repeat = -1)!
  */
 function renderReloadGif(sprites: SpriteLibrary, state: GameState): RenderedBoardMedia {
   const frames: GifFrameInput[] = [];
@@ -957,18 +1233,16 @@ function renderReloadGif(sprites: SpriteLibrary, state: GameState): RenderedBoar
 }
 
 /**
- * 13.3 FPS PLAY-ONCE ROUND CLEAR + NEW ROUND RELOAD & SHUFFLE GIF (35 frames @ 75ms, repeat = -1)!
- * Plays a dramatic "KẾT THÚC HIỆP -> SANG HIỆP MỚI + PHÁT ĐỒ" banner followed straight by
- * the full 3-stage red/blue shell reload & shuffle!
+ * 20 FPS PLAY-ONCE ROUND CLEAR + ITEM DEAL + NEW ROUND RELOAD & SHUFFLE GIF (~10s, repeat = -1)!
  */
 function renderRoundClearGif(sprites: SpriteLibrary, state: GameState): RenderedBoardMedia {
   const frames: GifFrameInput[] = [];
   const prevRound = Math.max(1, state.round - 1);
   const winnerName = state.lastVisual.roundWinnerName ?? state.players[0].name;
 
-  // Intro 8 frames (600ms): Round Victory Banner -> Entering New Round!
-  for (let f = 0; f < 8; f++) {
-    const pulse = f % 4 < 2;
+  // Intro 28 frames (1.40s @ 20 FPS): Dramatic Round Victory -> Next Round Banner!
+  for (let f = 0; f < 28; f++) {
+    const pulse = f % 8 < 4;
     const s = buildBaseCombatFrame(sprites, state, {
       hideGun: true,
       hideAmmoStrip: true,
@@ -977,26 +1251,26 @@ function renderRoundClearGif(sprites: SpriteLibrary, state: GameState): Rendered
     });
 
     s.fillRect(0, 20, NATIVE_W, 158, [4, 6, 10, 155]);
-    s.drawPanel(46, 50, 228, 94, {
+    s.drawPanel(42, 48, 236, 98, {
       bg: [12, 16, 24, 248],
       border: pulse ? COL_AMBER : COL_CRT_GREEN,
       accent: COL_AMBER,
     });
 
-    s.text(`HẾT HIỆP ${prevRound} - SANG HIỆP ${state.round}!`, 160, 60, COL_AMBER, {
+    s.text(`HẾT HIỆP ${prevRound} - SANG HIỆP ${state.round}!`, 160, 58, COL_AMBER, {
       align: 'center',
     });
     s.text(
-      truncatePixelText(`${winnerName} ĂN HIỆP ${prevRound}!`, 212, 1),
+      truncatePixelText(`${winnerName} ĂN HIỆP ${prevRound}!`, 216, 1),
       160,
-      80,
+      78,
       COL_CRT_GREEN,
       { align: 'center' }
     );
-    s.text('HỒI FULL TIM + PHÁT ĐỒ MỚI!', 160, 100, COL_WHITE, {
+    s.text('HỒI FULL TIM + PHÁT ĐỒ MỚI!', 160, 99, COL_WHITE, {
       align: 'center',
     });
-    s.text('CHUẨN BỊ XÁO BĂNG ĐẠN...', 160, 120, COL_CRT_CYAN, {
+    s.text('CHUẨN BỊ MỞ HÒM ĐỒ & ĐẾM ĐẠN...', 160, 120, COL_CRT_CYAN, {
       align: 'center',
     });
 
@@ -1004,7 +1278,7 @@ function renderRoundClearGif(sprites: SpriteLibrary, state: GameState): Rendered
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
   }
 
-  // Followed immediately by the full crystal-clear shell reload & shuffle!
+  // Followed immediately by Public Item Deal + Hardcore Shell Reload & Shuffle!
   appendShellShuffleFrames(frames, sprites, state, `HIỆP ${state.round} - NẠP ĐẠN MỚI`);
 
   return {
@@ -1021,9 +1295,12 @@ function renderRoundClearGif(sprites: SpriteLibrary, state: GameState): Rendered
 }
 
 /**
- * 13.3 FPS PLAY-ONCE LIVE SHOT ANIMATION (22 frames @ 75ms, repeat = -1)!
- * Frames 0-7 = 600ms aiming build-up -> Frame 8 (600ms) = EXACT SYNC with live_shot.ogg!
- * Final frame settles cleanly on the post-shot board!
+ * 20 FPS PLAY-ONCE LIVE SHOT ANIMATION (106 frames @ 50ms = 5.30s, repeat = -1)!
+ * - Frames 0..35 (1800ms): High-tension aiming & reticle lock!
+ * - Frame 36 (EXACT 1800ms SYNC with live_shot.ogg!): Explosive white-hot muzzle ignition!
+ * - Frames 37..48 (600ms): Peak fireball + decaying camera shake + blood impact!
+ * - Frames 49..78 (1500ms): Slow-motion red shell ejection arc + floating damage + smoking barrel!
+ * - Frames 79..105 (1350ms): Tense aftermath hold!
  */
 function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBoardMedia {
   const vis = state.lastVisual;
@@ -1050,114 +1327,127 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
 
   const frames: GifFrameInput[] = [];
 
-  // Phase 1: Frames 0..8 (540ms smooth aiming @ 16.7 FPS -> Frame 9 = EXACT 540ms SFX SYNC!)
-  for (let f = 0; f < 9; f++) {
-    const glide = Math.round((f / 8) * 9) * dir;
-    const tremorY = f >= 6 ? (f % 2 === 0 ? -1 : 1) : 0;
+  // Phase 1: Frames 0..35 (36 frames * 50ms = 1800ms EXACT SFX SYNC!)
+  for (let f = 0; f < 36; f++) {
+    const glideProgress = Math.min(1, f / 18);
+    const glide = Math.round(glideProgress * 10) * dir;
+    const tremorY = f >= 24 ? (f % 2 === 0 ? -1 : 1) : f >= 16 && f % 4 === 0 ? 1 : 0;
+    const banner = f < 16 ? 'NHẮM MỤC TIÊU...' : f < 28 ? 'NÍU CÒ - NÍN THỞ...' : 'BÓP CÒ!';
+    const bannerColor = f < 24 ? COL_AMBER : COL_DANGER_RED;
     const s = buildBaseCombatFrame(sprites, state, {
       aimSeat: vis.actorSeat,
       gunSpriteKey: aimGun,
       gunOffsetX: glide,
       gunOffsetY: tremorY,
-      bannerText: f < 6 ? 'LÊN NÒNG...' : 'BÓP CÒ!',
-      bannerColor: f < 6 ? COL_AMBER : COL_DANGER_RED,
+      bannerText: banner,
+      bannerColor,
     });
-    if (f >= 4 && sprites.vfx_scan_reticle) {
-      const retScale = 1.25 - (f - 4) * 0.08;
+    if (f >= 10 && sprites.vfx_scan_reticle) {
+      const lockT = Math.min(1, (f - 10) / 18);
+      const retScale = 1.45 - lockT * 0.5 + (f >= 28 && f % 2 === 0 ? 0.06 : 0);
       s.blitCentered(sprites.vfx_scan_reticle, victimCx, victimCy, retScale);
     }
     s.applyCrtScanlines(28);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
   }
 
-  // Phase 2: Frame 8 (600ms EXACT SFX SYNC!) — Ignition spark
+  // Phase 2: Frame 36 (1800ms EXACT SYNC with live_shot.ogg!) — Ignition spark
   {
     const s = buildBaseCombatFrame(sprites, state, {
       hurtSeat: targetSeat,
       gunSpriteKey: blastGun,
-      gunOffsetX: 6 * dir,
+      gunOffsetX: 7 * dir,
       bannerText: 'ĐÙNG!!!',
       bannerColor: COL_DANGER_RED,
       tickerAccent: COL_DANGER_RED,
     });
-    s.blitCentered(sprites.vfx_muzzle_1, muzzleX, 85, 1.0);
-    s.fillRect(0, 0, NATIVE_W, NATIVE_H, [255, 245, 210, 85]);
+    s.blitCentered(sprites.vfx_muzzle_1, muzzleX, 85, 1.1);
+    s.fillRect(0, 0, NATIVE_W, NATIVE_H, [255, 245, 210, 95]);
     s.applyCrtScanlines(24);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
   }
 
-  // Frames 9..12: Peak Fireball + Decaying Camera Recoil Shake
+  // Phase 3: Frames 37..48 (12 frames = 600ms) — Peak Fireball + Decaying Camera Recoil Shake
   const shakes: Array<[number, number, number]> = [
-    [-6 * dir, -3, 65],
-    [5 * dir, 3, 45],
-    [-3 * dir, -2, 28],
+    [-7 * dir, -4, 72],
+    [6 * dir, 4, 62],
+    [-5 * dir, -3, 50],
+    [4 * dir, 3, 40],
+    [-4 * dir, -2, 32],
+    [3 * dir, 2, 24],
+    [-2 * dir, -1, 18],
     [2 * dir, 1, 14],
+    [-1 * dir, -1, 10],
+    [1 * dir, 0, 6],
+    [0, 0, 0],
+    [0, 0, 0],
   ];
   for (let i = 0; i < shakes.length; i++) {
     const [sx, sy, flashAlpha] = shakes[i];
     let s = buildBaseCombatFrame(sprites, state, {
       hurtSeat: targetSeat,
-      gunSpriteKey: blastGun,
-      gunOffsetX: (-6 + i * 2) * dir,
+      gunSpriteKey: i < 8 ? blastGun : coolGun,
+      gunOffsetX: Math.round((-8 + (i / 11) * 7) * dir),
       bannerText: dmgBanner,
       bannerColor: COL_DANGER_RED,
       tickerAccent: COL_DANGER_RED,
     });
-    if (i < 3) {
-      s.blitCentered(sprites.vfx_muzzle_2, muzzleX, 85, 1.15 - i * 0.15);
+    if (i < 6) {
+      s.blitCentered(sprites.vfx_muzzle_2, muzzleX, 85, 1.2 - i * 0.1);
     }
     if (i >= 1) {
-      s.blitCentered(sprites.vfx_blood_hit, victimCx, victimCy, 0.9 + i * 0.08);
+      s.blitCentered(sprites.vfx_blood_hit, victimCx, victimCy, 0.85 + Math.min(0.35, i * 0.06));
     }
-    s.fillRect(
-      0,
-      0,
-      NATIVE_W,
-      NATIVE_H,
-      i === 0 ? [255, 225, 175, flashAlpha] : [255, 35, 55, flashAlpha]
-    );
+    if (flashAlpha > 0) {
+      s.fillRect(
+        0,
+        0,
+        NATIVE_W,
+        NATIVE_H,
+        i < 2 ? [255, 225, 175, flashAlpha] : [255, 35, 55, flashAlpha]
+      );
+    }
     s = s.shifted(sx, sy);
     s.applyCrtScanlines(24);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
   }
 
-  // Frames 13..18: Parabolic Red Shell Ejection + Floating Damage Text
-  for (let i = 0; i < 6; i++) {
-    const t = i / 5;
+  // Phase 4: Frames 49..78 (30 frames = 1500ms) — Slow-motion Red Shell Arc + Floating Damage + Smoke
+  for (let i = 0; i < 30; i++) {
+    const t = i / 29;
     const s = buildBaseCombatFrame(sprites, state, {
-      hurtSeat: i < 4 ? targetSeat : undefined,
+      hurtSeat: i < 16 ? targetSeat : undefined,
       gunSpriteKey: coolGun,
-      gunOffsetX: Math.round((1 - t) * -3 * dir),
+      gunOffsetX: Math.round((1 - Math.min(1, i / 12)) * -3 * dir),
       bannerText: dmgBanner,
       bannerColor: COL_DANGER_RED,
       tickerAccent: COL_DANGER_RED,
     });
-    if (i < 3) {
-      s.blitCentered(sprites.vfx_blood_hit, victimCx, victimCy, 1.0 - i * 0.15);
+    if (i < 10) {
+      s.blitCentered(sprites.vfx_blood_hit, victimCx, victimCy, Math.max(0.5, 1.05 - i * 0.06));
     }
-    const arcX = Math.round(160 - dir * (i * 5));
-    const arcY = Math.round(84 - Math.sin(t * Math.PI) * 28 + t * 24);
-    s.blitCentered(i < 4 ? sprites.shell_live : sprites.shell_spent, arcX, arcY, 0.9);
-
-    s.text(`-${dmg} TIM!`, victimCx, Math.max(24, Math.round(victimCy - 12 - i * 4)), COL_DANGER_RED, {
-      align: 'center',
-    });
-
+    if (i < 22) {
+      const st = i / 21;
+      const arcX = Math.round(160 - dir * (st * 34));
+      const arcY = Math.round(84 - Math.sin(st * Math.PI) * 32 + st * 26);
+      s.blitCentered(i < 14 ? sprites.shell_live : sprites.shell_spent, arcX, arcY, 0.92);
+    }
+    if (i < 24) {
+      const floatY = Math.max(24, Math.round(victimCy - 10 - (i / 23) * 26));
+      s.text(`-${dmg} TIM!`, victimCx, floatY, COL_DANGER_RED, { align: 'center' });
+    }
     s.applyCrtScanlines(28);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
   }
 
-  // Frames 19..21: Clean settled final state (stops here on play-once!)
-  for (let i = 0; i < 3; i++) {
-    const s = buildBaseCombatFrame(sprites, state, {
-      bannerText: dmgBanner,
-      bannerColor: COL_DANGER_RED,
-    });
-    s.applyCrtScanlines(28);
-    frames.push({
-      surface: s,
-      delayMs: FRAME_MS_ACTION,
-    });
+  // Phase 5: Frames 79..105 (27 frames = 1350ms) — Clean settled aftermath hold (coalesced losslessly!)
+  const settledFinal = buildBaseCombatFrame(sprites, state, {
+    bannerText: dmgBanner,
+    bannerColor: COL_DANGER_RED,
+  });
+  settledFinal.applyCrtScanlines(28);
+  for (let i = 0; i < 27; i++) {
+    frames.push({ surface: settledFinal, delayMs: FRAME_MS_ACTION });
   }
 
   return {
@@ -1174,72 +1464,90 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
 }
 
 /**
- * 13.3 FPS PLAY-ONCE BLANK SHOT ANIMATION (18 frames @ 75ms, repeat = -1)!
+ * 20 FPS PLAY-ONCE BLANK SHOT ANIMATION (104 frames @ 50ms = 5.20s, repeat = -1)!
+ * - Frames 0..35 (1800ms): IDENTICAL suspense aiming as Live Shot (maximum tension!)
+ * - Frame 36 (EXACT 1800ms SYNC with blank_shot.ogg!): Dry click + drifting cyan smoke + blue shell!
+ * - Frames 60..103 (2200ms): Bold outcome banner (GIỮ LƯỢT vs ĐỔI LƯỢT) + calm settle!
  */
 function renderFireBlankGif(sprites: SpriteLibrary, state: GameState): RenderedBoardMedia {
   const vis = state.lastVisual;
   const targetSeat = vis.targetSeat ?? 1;
+  const keptTurn = vis.actorSeat === targetSeat;
   const anchor = getSeatAnchor(state, targetSeat);
   const pointLeft = anchor.isLeftSide;
   const dir = pointLeft ? -1 : 1;
-  const banner = 'TẠCH! ĐẠN XANH - ĐỔI LƯỢT';
+  const banner = keptTurn ? 'XANH - GIỮ LƯỢT!' : 'XANH - ĐỔI LƯỢT!';
+  const outcomeColor = keptTurn ? COL_CRT_GREEN : COL_CRT_CYAN;
   const blankGun = pointLeft ? 'shotgun_fire_blank_left' : 'shotgun_fire_blank';
   const aimGun = pointLeft ? 'shotgun_idle_left' : 'shotgun_idle';
   const puffX = pointLeft ? 108 : 212;
+  const victimCx = anchor.cx;
+  const victimCy = anchor.cy;
 
   const frames: GifFrameInput[] = [];
 
-  // Frames 0..8 (540ms aiming @ 16.7 FPS -> Frame 9 = EXACT 540ms blank_shot.ogg SYNC!)
-  for (let f = 0; f < 9; f++) {
-    const glide = Math.round((f / 8) * 8) * dir;
-    const tremorY = f >= 6 ? (f % 2 === 0 ? -1 : 1) : 0;
+  // Phase 1: Frames 0..35 (36 frames * 50ms = 1800ms IDENTICAL suspense aim -> EXACT SFX SYNC!)
+  for (let f = 0; f < 36; f++) {
+    const glideProgress = Math.min(1, f / 18);
+    const glide = Math.round(glideProgress * 10) * dir;
+    const tremorY = f >= 24 ? (f % 2 === 0 ? -1 : 1) : f >= 16 && f % 4 === 0 ? 1 : 0;
+    const aimBanner = f < 16 ? 'NHẮM MỤC TIÊU...' : f < 28 ? 'NÍU CÒ - NÍN THỞ...' : 'BÓP CÒ!';
+    const aimColor = f < 24 ? COL_AMBER : COL_DANGER_RED;
     const s = buildBaseCombatFrame(sprites, state, {
       aimSeat: vis.actorSeat,
       gunSpriteKey: aimGun,
       gunOffsetX: glide,
       gunOffsetY: tremorY,
-      bannerText: f < 6 ? 'NHẮM MỤC TIÊU...' : 'BÓP CÒ!',
-      bannerColor: COL_AMBER,
+      bannerText: aimBanner,
+      bannerColor: aimColor,
     });
-    s.applyCrtScanlines(28);
-    frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
-  }
-
-  for (let i = 0; i < 6; i++) {
-    const t = i / 5;
-    const s = buildBaseCombatFrame(sprites, state, {
-      gunSpriteKey: blankGun,
-      gunOffsetX: Math.round((i === 0 ? 3 : 6 - i) * dir),
-      bannerText: i < 2 ? 'CẠCH...!' : banner,
-      bannerColor: COL_CRT_CYAN,
-      tickerAccent: COL_CRT_CYAN,
-    });
-    s.blitCentered(
-      sprites.vfx_blank_puff,
-      puffX + Math.round(dir * i * 2),
-      Math.round(84 - i * 3),
-      0.75 + t * 0.4
-    );
-    if (i >= 1) {
-      const st = (i - 1) / 4;
-      const arcX = Math.round(160 - dir * (i * 4));
-      const arcY = Math.round(86 - Math.sin(st * Math.PI) * 20 + st * 20);
-      s.blitCentered(sprites.shell_blank, arcX, arcY, 0.9);
+    if (f >= 10 && sprites.vfx_scan_reticle) {
+      const lockT = Math.min(1, (f - 10) / 18);
+      const retScale = 1.45 - lockT * 0.5 + (f >= 28 && f % 2 === 0 ? 0.06 : 0);
+      s.blitCentered(sprites.vfx_scan_reticle, victimCx, victimCy, retScale);
     }
     s.applyCrtScanlines(28);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
   }
 
-  for (let i = 0; i < 4; i++) {
+  // Phase 2: Frames 36..59 (24 frames = 1200ms) — Dry metallic click + cyan smoke puff + blue shell arc!
+  for (let i = 0; i < 24; i++) {
+    const t = i / 23;
     const s = buildBaseCombatFrame(sprites, state, {
-      bannerText: banner,
-      bannerColor: COL_CRT_CYAN,
+      gunSpriteKey: blankGun,
+      gunOffsetX: Math.round((i < 3 ? 4 : Math.max(0, 6 - i * 0.5)) * dir),
+      bannerText: i < 8 ? 'CẠCH...!' : banner,
+      bannerColor: i < 8 ? COL_CRT_CYAN : outcomeColor,
+      tickerAccent: outcomeColor,
     });
+    if (i < 16) {
+      const pt = i / 15;
+      s.blitCentered(
+        sprites.vfx_blank_puff,
+        puffX + Math.round(dir * pt * 14),
+        Math.round(84 - pt * 16),
+        0.75 + pt * 0.48
+      );
+    }
+    if (i >= 3 && i < 22) {
+      const st = (i - 3) / 18;
+      const arcX = Math.round(160 - dir * (st * 28));
+      const arcY = Math.round(86 - Math.sin(st * Math.PI) * 24 + st * 22);
+      s.blitCentered(sprites.shell_blank, arcX, arcY, 0.92);
+    }
     s.applyCrtScanlines(28);
-    frames.push({
-      surface: s,
-      delayMs: FRAME_MS_ACTION,
-    });
+    frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
+  }
+
+  // Phase 3: Frames 60..103 (44 frames = 2200ms) — Clear outcome hold (coalesced losslessly!)
+  const settledBlank = buildBaseCombatFrame(sprites, state, {
+    bannerText: banner,
+    bannerColor: outcomeColor,
+    tickerAccent: outcomeColor,
+  });
+  settledBlank.applyCrtScanlines(28);
+  for (let i = 0; i < 44; i++) {
+    frames.push({ surface: settledBlank, delayMs: FRAME_MS_ACTION });
   }
 
   return {
@@ -1256,7 +1564,10 @@ function renderFireBlankGif(sprites: SpriteLibrary, state: GameState): RenderedB
 }
 
 /**
- * 13.3 FPS PLAY-ONCE ITEM USE SPOTLIGHT ANIMATION (16 frames @ 75ms, repeat = -1)!
+ * 20 FPS PLAY-ONCE ITEM USE SPOTLIGHT ANIMATION (102 frames @ 50ms = 5.10s, repeat = -1)!
+ * - Phase 1 (0..27 = 1400ms): Item reveal & energy charge-up!
+ * - Phase 2 (28..69 = 2100ms): Full activation VFX (beer ejects shell at Frame 28 = 1400ms exact SFX sync!)
+ * - Phase 3 (70..101 = 1600ms): Clean settled board hold!
  */
 function renderItemUseGif(sprites: SpriteLibrary, state: GameState): RenderedBoardMedia {
   const vis = state.lastVisual;
@@ -1296,35 +1607,68 @@ function renderItemUseGif(sprites: SpriteLibrary, state: GameState): RenderedBoa
     bannerColor: accent,
     tickerAccent: accent,
   });
-  itemBase.drawPanel(124, 54, 72, 64, {
-    bg: [10, 14, 20, 242],
+  itemBase.drawPanel(118, 50, 84, 72, {
+    bg: [10, 14, 20, 246],
     border: accent,
     accent,
   });
 
-  for (let i = 0; i < 12; i++) {
-    const t = i / 11;
-    const pulse = 1 + Math.sin(t * Math.PI * 3) * 0.16;
+  // Phase 1: Frames 0..27 (1400ms) — Smooth lift-in & power charge!
+  for (let i = 0; i < 28; i++) {
+    const t = i / 27;
     const s = itemBase.clone();
-    if (sprites[vfxKey]) {
-      s.blitCentered(sprites[vfxKey], 160, 86, pulse);
+    const zoom = 0.8 + Math.min(1, t * 1.4) * 1.15;
+    const bobY = Math.round(Math.sin(t * Math.PI * 2) * 3);
+    if (i >= 14 && sprites[vfxKey]) {
+      const vt = (i - 14) / 13;
+      s.blitCentered(sprites[vfxKey], 160, 84, 0.7 + vt * 0.5);
     }
     if (itemSprite) {
-      const zoom = i < 3 ? 1.1 + i * 0.35 : 1.9 + Math.sin(t * Math.PI * 2) * 0.15;
-      s.blitCentered(itemSprite, 160, 86, zoom);
+      s.blitCentered(itemSprite, 160, 84 + bobY, zoom);
     }
-    if (vis.itemUsed === 'beer' && vis.ejectedShell) {
-      const ej = vis.ejectedShell === 'live' ? sprites.shell_live : sprites.shell_blank;
-      const arcY = Math.round(86 - Math.sin(t * Math.PI) * 14);
-      s.blitCentered(ej, 204, arcY, 1);
-    }
+    s.text('KÍCH HOẠT...', 160, 110, accent, { align: 'center', shadow: false });
     s.applyCrtScanlines(28);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
   }
 
+  // Phase 2: Frames 28..69 (42 frames = 2100ms) — Peak activation + Beer shell ejection right at Frame 28 (1400ms)!
+  for (let i = 0; i < 42; i++) {
+    const t = i / 41;
+    const pulse = 1.0 + Math.sin(t * Math.PI * 4) * 0.18;
+    const s = itemBase.clone();
+    if (sprites[vfxKey]) {
+      s.blitCentered(sprites[vfxKey], 160, 84, pulse);
+    }
+    if (itemSprite) {
+      const zoom = 1.95 + Math.sin(t * Math.PI * 3) * 0.14;
+      s.blitCentered(itemSprite, 160, 84, zoom);
+    }
+    if (vis.itemUsed === 'beer' && vis.ejectedShell && i < 28) {
+      const bt = i / 27;
+      const ej = vis.ejectedShell === 'live' ? sprites.shell_live : sprites.shell_blank;
+      const arcX = Math.round(188 + bt * 26);
+      const arcY = Math.round(86 - Math.sin(bt * Math.PI) * 26 + bt * 18);
+      s.blitCentered(ej, arcX, arcY, 1.05);
+    }
+    const label =
+      vis.itemUsed === 'beer' && vis.ejectedShell
+        ? vis.ejectedShell === 'live'
+          ? 'XẢ ĐẠN ĐỎ!'
+          : 'XẢ ĐẠN XANH!'
+        : vis.itemUsed === 'expired_meds'
+          ? (vis.healDelta ?? 0) < 0
+            ? 'NGỘ ĐỘC -1 TIM!'
+            : `HỒI +${vis.healDelta ?? 0} TIM!`
+          : item?.shortName ?? 'ĐÃ DÙNG!';
+    s.text(truncatePixelText(label, 76, 1), 160, 110, COL_WHITE, { align: 'center', shadow: false });
+    s.applyCrtScanlines(28);
+    frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
+  }
+
+  // Phase 3: Frames 70..101 (32 frames = 1600ms) — Clean settled board hold (coalesced losslessly!)
   const settledItemBase = buildBaseCombatFrame(sprites, state);
   settledItemBase.applyCrtScanlines(28);
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 32; i++) {
     frames.push({ surface: settledItemBase, delayMs: FRAME_MS_ACTION });
   }
 
@@ -1342,10 +1686,11 @@ function renderItemUseGif(sprites: SpriteLibrary, state: GameState): RenderedBoa
 }
 
 /**
- * 16.7 FPS DEDICATED ADRENALINE STEAL ANIMATION (26 frames @ 60ms = 1.56s, PLAY-ONCE)!
- * Stage 1: Syringe Overdrive injection + neon pulse!
- * Stage 2: Electric lightning tether rips the stolen item physically across the table from victim -> actor!
- * Stage 3: Stolen item slams into center spotlight and activates immediately!
+ * 20 FPS DEDICATED ADRENALINE STEAL ANIMATION (108 frames @ 50ms = 5.40s, PLAY-ONCE)!
+ * - Stage 1 (0..25 = 1300ms): Syringe Overdrive injection + neon pulse!
+ * - Stage 2 (26..57 = 1600ms): Crackling lightning tether rips the stolen item across the table!
+ * - Stage 3 (58..85 = 1400ms): Stolen item slams into center spotlight and activates immediately!
+ * - Stage 4 (86..107 = 1100ms): Clean settled board hold!
  */
 function renderAdrenalineStealGif(sprites: SpriteLibrary, state: GameState): RenderedBoardMedia {
   const vis = state.lastVisual;
@@ -1381,7 +1726,7 @@ function renderAdrenalineStealGif(sprites: SpriteLibrary, state: GameState): Ren
 
   const frames: GifFrameInput[] = [];
 
-  // Stage 1 (0..6): Syringe Injection Overdrive!
+  // Stage 1 (0..25 = 1300ms): Syringe Injection Overdrive!
   const adrStage1Base = buildBaseCombatFrame(sprites, state, {
     hideGun: true,
     bannerText: 'TIÊM ADRENALINE!',
@@ -1390,27 +1735,26 @@ function renderAdrenalineStealGif(sprites: SpriteLibrary, state: GameState): Ren
     tickerAccent: COL_CRT_GREEN,
   });
 
-  for (let f = 0; f < 7; f++) {
-    const t = f / 6;
-    const shakeX = f >= 3 ? (f % 2 === 0 ? -2 : 2) : 0;
-    const shakeY = f >= 3 ? (f % 2 === 0 ? 1 : -1) : 0;
+  for (let f = 0; f < 26; f++) {
+    const t = f / 25;
+    const shakeX = f >= 12 ? (f % 2 === 0 ? -2 : 2) : 0;
+    const shakeY = f >= 12 ? (f % 2 === 0 ? 1 : -1) : 0;
     let s = adrStage1Base.clone();
 
-    // Emerald neon rush vignette
-    s.fillRect(0, 20, NATIVE_W, 158, [12, 85, 42, Math.round(32 + Math.sin(t * Math.PI) * 58)]);
+    s.fillRect(0, 20, NATIVE_W, 158, [12, 85, 42, Math.round(28 + Math.sin(t * Math.PI) * 60)]);
     if (sprites.vfx_heal_shock) {
-      s.blitCentered(sprites.vfx_heal_shock, 160, 86, 1.0 + t * 0.55);
+      s.blitCentered(sprites.vfx_heal_shock, 160, 86, 0.95 + t * 0.6);
     }
     if (adrSprite) {
-      const plungeY = Math.round(70 + t * 18);
-      s.blitCentered(adrSprite, 160, plungeY, 1.8 + Math.sin(t * Math.PI) * 0.5);
+      const plungeY = Math.round(66 + Math.min(1, t * 1.25) * 22);
+      s.blitCentered(adrSprite, 160, plungeY, 1.7 + Math.sin(t * Math.PI) * 0.5);
     }
     s = s.shifted(shakeX, shakeY);
     s.applyCrtScanlines(26);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
   }
 
-  // Stage 2 (7..16): Jagged Electric Tether + Physical Item Flight across the table!
+  // Stage 2 (26..57 = 1600ms): Jagged Electric Tether + Physical Item Flight across the table!
   const adrStage2Base = buildBaseCombatFrame(sprites, state, {
     hideGun: true,
     bannerText: `CƯỚP: ${stolenMeta.shortName}!`,
@@ -1419,17 +1763,15 @@ function renderAdrenalineStealGif(sprites: SpriteLibrary, state: GameState): Ren
     tickerAccent: COL_CRT_CYAN,
   });
 
-  for (let i = 0; i < 10; i++) {
-    const t = i / 9;
+  for (let i = 0; i < 32; i++) {
+    const t = i / 31;
     const s = adrStage2Base.clone();
 
-    // Parabolic flight of stolen item sprite across open center arena (below the top banner)
-    const ix = Math.round(victimAnchor.cx + (160 - victimAnchor.cx) * Math.min(1, t * 1.15));
+    const ix = Math.round(victimAnchor.cx + (160 - victimAnchor.cx) * Math.min(1, t * 1.12));
     const iy = Math.round(
-      victimAnchor.cy + 12 + (92 - (victimAnchor.cy + 12)) * t - Math.sin(t * Math.PI) * 14
+      victimAnchor.cy + 12 + (92 - (victimAnchor.cy + 12)) * t - Math.sin(t * Math.PI) * 16
     );
 
-    // Draw continuous jagged pixel lightning bolt from actor -> flying item -> victim!
     const drawBolt = (x0: number, y0: number, x1: number, y1: number, seed: number) => {
       const nodes = 10;
       let px = x0;
@@ -1451,62 +1793,62 @@ function renderAdrenalineStealGif(sprites: SpriteLibrary, state: GameState): Ren
       }
     };
 
-    // Main crackling tether yanking the item toward the actor + secondary snap bolt!
-    drawBolt(actorAnchor.cx, actorAnchor.cy, ix, iy, i * 2.3);
-    drawBolt(ix, iy, victimAnchor.cx, victimAnchor.cy, i * 2.9 + 1.4);
+    drawBolt(actorAnchor.cx, actorAnchor.cy, ix, iy, i * 1.8);
+    drawBolt(ix, iy, victimAnchor.cx, victimAnchor.cy, i * 2.1 + 1.4);
 
     if (sprites.vfx_glitch_shatter) {
-      s.blitCentered(sprites.vfx_glitch_shatter, ix, iy, 1.05 + (i % 2) * 0.2);
+      s.blitCentered(sprites.vfx_glitch_shatter, ix, iy, 1.05 + (i % 2) * 0.18);
     }
     if (stolenSprite) {
-      s.blitCentered(stolenSprite, ix, iy, 1.35 + t * 0.7);
+      s.blitCentered(stolenSprite, ix, iy, 1.3 + t * 0.72);
     }
 
     s.applyCrtScanlines(26);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
   }
 
-  // Stage 3 (17..25): Stolen Item Locks In & Activates Immediately!
+  // Stage 3 (58..85 = 1400ms): Stolen Item Locks In & Activates Immediately!
   const adrStage3Base = buildBaseCombatFrame(sprites, state, {
     bannerText: `DÙNG NGAY: ${stolenMeta.shortName}`,
     bannerColor: COL_CRT_GREEN,
     tickerText: `ADRENALINE: ${shortTickerName(actor.name, 68)} CƯỚP ${stolenMeta.shortName}!`,
     tickerAccent: COL_CRT_GREEN,
   });
-  adrStage3Base.drawPanel(122, 52, 76, 66, {
+  adrStage3Base.drawPanel(120, 50, 80, 68, {
     bg: [8, 16, 18, 246],
     border: COL_CRT_GREEN,
     accent: COL_CRT_CYAN,
   });
 
-  for (let i = 0; i < 6; i++) {
-    const t = i / 5;
-    const pulse = 1 + Math.sin(t * Math.PI * 2) * 0.16;
+  for (let i = 0; i < 28; i++) {
+    const t = i / 27;
+    const pulse = 1 + Math.sin(t * Math.PI * 3) * 0.16;
     const s = adrStage3Base.clone();
     if (sprites[vfxKey]) {
-      s.blitCentered(sprites[vfxKey], 160, 85, pulse);
+      s.blitCentered(sprites[vfxKey], 160, 84, pulse);
     }
     if (stolenSprite) {
-      s.blitCentered(stolenSprite, 160, 85, 2.0 + Math.sin(t * Math.PI) * 0.15);
+      s.blitCentered(stolenSprite, 160, 84, 2.0 + Math.sin(t * Math.PI * 2) * 0.15);
     }
-    if (stolenId === 'beer' && vis.ejectedShell) {
+    if (stolenId === 'beer' && vis.ejectedShell && i < 20) {
+      const bt = i / 19;
       const ej = vis.ejectedShell === 'live' ? sprites.shell_live : sprites.shell_blank;
-      const arcY = Math.round(85 - Math.sin(t * Math.PI) * 14);
-      s.blitCentered(ej, 206, arcY, 1);
+      const arcY = Math.round(85 - Math.sin(bt * Math.PI) * 18);
+      s.blitCentered(ej, Math.round(196 + bt * 18), arcY, 1);
     }
     s.applyCrtScanlines(26);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
   }
 
-  // Final 3 frames: Clean settled board!
+  // Stage 4 (86..107 = 1100ms): Clean settled board hold (coalesced losslessly!)
   const activeName = shortTickerName(state.players[state.currentTurn]?.name ?? '', 78);
-  for (let i = 0; i < 3; i++) {
-    const s = buildBaseCombatFrame(sprites, state, {
-      tickerText: `LƯỢT: ${activeName} - CHỌN BẮN HOẶC DÙNG ĐỒ`,
-      tickerAccent: COL_CRT_GREEN,
-    });
-    s.applyCrtScanlines(28);
-    frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
+  const settledAdr = buildBaseCombatFrame(sprites, state, {
+    tickerText: `LƯỢT: ${activeName} - CHỌN BẮN HOẶC DÙNG ĐỒ`,
+    tickerAccent: COL_CRT_GREEN,
+  });
+  settledAdr.applyCrtScanlines(28);
+  for (let i = 0; i < 22; i++) {
+    frames.push({ surface: settledAdr, delayMs: FRAME_MS_ACTION });
   }
 
   return {
@@ -1528,7 +1870,7 @@ function renderAdrenalineStealGif(sprites: SpriteLibrary, state: GameState): Ren
  */
 function renderBetweenRoundsGif(sprites: SpriteLibrary, state: GameState): RenderedBoardMedia {
   const frames: GifFrameInput[] = [];
-  const totalFrames = 14;
+  const totalFrames = 20;
   const readyCount = getReadyCount(state);
   const totalPlayers = state.players.length;
   const nextRound = state.round + 1;
@@ -1644,7 +1986,7 @@ function renderVictoryGif(sprites: SpriteLibrary, state: GameState): RenderedBoa
   const loser = state.players[loserSeat] ?? state.players[1] ?? state.players[0];
 
   const frames: GifFrameInput[] = [];
-  const totalFrames = 14;
+  const totalFrames = 20;
 
   const scoreLine =
     state.players.length > 2
@@ -1881,7 +2223,7 @@ export function renderPrivateIntelCard(intel: PrivateIntel): RenderedBoardMedia 
     intel.shellType === 'live'
       ? 'NHẮM ĐỐI THỦ HOẶC CƯA NÒNG!'
       : intel.shellType === 'blank'
-        ? 'AN TOÀN - DÙNG ĐẢO CỰC/BIA!'
+        ? 'TỰ BẮN MÌNH ĐỂ GIỮ LƯỢT!'
         : 'NHỚ KỸ TRƯỚC KHI BÓP CÒ!';
   surface.text(truncatePixelText(tip, 150, 1), 80, 64, COL_WHITE);
 

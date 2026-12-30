@@ -239,9 +239,7 @@ export function buildBoardPayloadWithMeta(
         : `HIỆP ${state.round}/${state.maxRounds}${isSuddenDeath ? ' · SINH TỬ' : ''}`;
 
     const ammoLine = [
-      `${pxText('px_shell_live', '[ĐỎ]')} **${state.rackLiveTotal}**`,
-      `${pxText('px_shell_blank', '[XANH]')} **${state.rackBlankTotal}**`,
-      `${pxText('px_shell_unk', '[CÒN]')} **${rem.total}**`,
+      `${pxText('px_shell_unk', '[BUỒNG]')} **Còn ${rem.total} viên**`,
       state.barrelSawed ? `${pxText('px_x2', '[X2]')} **NÒNG X2**` : null,
     ]
       .filter(Boolean)

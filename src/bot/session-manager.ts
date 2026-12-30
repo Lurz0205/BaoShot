@@ -72,7 +72,7 @@ interface ActiveSession {
 
 const SESSION_IDLE_TTL_MS = 20 * 60 * 1000;
 const GIF_BUFFER_MS = 250;
-const MAX_AUDIO_LOCK_WAIT_MS = 4500;
+const MAX_AUDIO_LOCK_WAIT_MS = 7000;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -1265,16 +1265,19 @@ export class GameSessionManager {
         this.settleIfFinished(state);
         this.voice.prefetchTts(state.guildId, res.ttsNarration, state.matchId, res.voiceCue);
 
+        // Deliver private ephemeral intel card BEFORE mounting the play-once item GIF
+        // so Discord never reflows/restarts the GIF when an ephemeral message appears below it!
+        if (res.privateIntel) {
+          await this.deliverPrivateIntel(session, interaction, res.privateIntel).catch((err) => {
+            console.warn('[intel] Failed delivering private intel card:', err);
+          });
+        }
+
         const shouldLock = state.phase === 'playing';
         const { payload, media } = this.buildPayloadWithMeta(state, shouldLock);
         await this.replaceBoardMessage(session, payload, media.isAnimated);
 
         this.triggerSyncedAudio(state, res);
-
-        // Deliver private ephemeral intel card right away so the player can read it while animation plays!
-        if (res.privateIntel) {
-          await this.deliverPrivateIntel(session, interaction, res.privateIntel);
-        }
 
         if (shouldLock) {
           await this.completeActionLifecycle(session, res, media.durationMs);
@@ -1529,8 +1532,8 @@ export class GameSessionManager {
           '',
           '**Nhắc nhanh:**',
           `${pxText('px_shell_live', '[ĐỎ]')} **Đạn Đỏ** = nổ thật (-1 tim, hoặc -2 tim nếu đã cưa nòng) và **đổi lượt**.`,
-          `${pxText('px_shell_blank', '[XANH]')} **Đạn Xanh** = đạn giả (không mất máu) và **cũng đổi lượt**!`,
-          `${pxText('px_cuff', '[CÒNG]')} **Còng Tay** = cách duy nhất khóa đối thủ mất lượt kế tiếp.`,
+          `${pxText('px_shell_blank', '[XANH]')} **Đạn Xanh** = tự bắn **MÌNH** thì **GIỮ LƯỢT**, bắn **ĐỐI THỦ** thì **MẤT LƯỢT**!`,
+          `${pxText('px_shell_unk', '[ĐẾM]')} **Tự Đếm Đạn**: Không ghi sẵn số Đỏ/Xanh — hãy tập trung nhìn khay lúc nạp đạn!`,
           `${pxText('px_alert', '[SINH TỬ]')} **Cắt Dây**: Khi xuống ngưỡng sinh tử, không thể hồi máu nữa.`,
         ].join('\n')
       );
@@ -1571,10 +1574,11 @@ export class GameSessionManager {
           `${pxText('px_rank_8', '[HẠNG]')} Xem huy hiệu & tiến độ bằng \`/coquay rank\`, xem Top Server bằng \`/coquay bxh\`.`,
           `-# 8 Bậc Hạng: ${rankLines}`,
           '',
-          '**2. Nhịp trận đấu & Voice 0ms:**',
-          `${pxText('px_shell_live', '[ĐỎ]')} **Đạn Đỏ & Đạn Xanh:** Mọi phát bắn đều **đổi lượt** (chỉ **Còng Tay** mới khóa lượt đối thủ).`,
-          `${pxText('px_reload', '[HIỆP]')} **Nghỉ Giữa Hiệp:** Hết hiệp sẽ tạm nghỉ để mọi người bấm **Sẵn Sàng Hiệp Tiếp** rồi mới xáo băng đạn mới!`,
-          `${pxText('px_voice', '[VOICE]')} **Voice SFX + Bình Luận 0ms:** Vào kênh Voice để nghe tiếng súng khớp GIF và giọng Việt tự nhiên không delay!`,
+          '**2. Luật Cò Quay & Voice Neural:**',
+          `${pxText('px_shell_blank', '[XANH]')} **Đạn Xanh:** Tự bắn **MÌNH** trúng đạn xanh = **GIỮ LƯỢT bắn tiếp**; bắn **ĐỐI THỦ** trúng đạn xanh = **ĐỔI LƯỢT**!`,
+          `${pxText('px_shell_live', '[ĐỎ]')} **Đạn Đỏ:** Gây sát thương (-1 hoặc -2 tim nếu cưa nòng) và **đổi lượt** (trừ khi đối thủ bị **Còng Tay**).`,
+          `${pxText('px_shell_unk', '[ĐẾM]')} **Tự Đếm Đạn Hardcore:** Không hiện số Đỏ/Xanh trên bàn — tập trung xem khay phát đồ & nạp đạn ở đầu mỗi lượt!`,
+          `${pxText('px_voice', '[VOICE]')} **Voice SFX + Edge Neural Tiếng Việt:** Tiếng súng khớp từng khung hình GIF và giọng bình luận tự nhiên!`,
           '',
           '**3. Kho 10 vật phẩm:**',
           ...catalogLines,

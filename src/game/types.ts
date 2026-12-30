@@ -179,6 +179,8 @@ export interface LastActionVisual {
   ejectedShell?: ShellType;
   healDelta?: number;
   roundWinnerName?: string;
+  /** Newly dealt items per seat during reload / round start so everyone watches items dealt on screen! */
+  dealtItems?: Array<{ seat: PlayerSeat; items: ItemId[] }>;
   /** Counter incremented on every action so Discord attachment filename is always fresh */
   seq: number;
 }

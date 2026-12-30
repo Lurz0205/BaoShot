@@ -62,12 +62,12 @@ export const LIVE_HIT_OPPONENT_QUIPS = [
 ];
 
 export const BLANK_SELF_QUIPS = [
-  'TẠCH! Đạn XANH — hú hồn thoát chết! Đổi lượt sang người tiếp theo.',
-  'Cạch... may quá là đạn giả! Tim còn nguyên, chuyền súng đi thôi.',
-  'Khói xám bốc nhẹ — thoát nạn trong gang tấc, tới lượt kế tiếp!',
-  'Thần may mắn gõ cửa! Chỉ có tiếng tạch khô khốc, đổi lượt.',
-  'Đạn giả! Tim đập thình thịch nhưng vẫn còn nguyên vẹn!',
-  'Hú vía! Chưa tới số đâu, nhưng khẩu súng phải chuyển tay rồi!',
+  'TẠCH! Đạn XANH — hú hồn thoát chết và GIỮ LUÔN LƯỢT BẮN!',
+  'Cạch... may quá là đạn giả! Tim còn nguyên, tiếp tục cầm súng!',
+  'Khói xám bốc nhẹ — quá lì đòn! Giữ luôn lượt bắn tiếp theo!',
+  'Thần may mắn gõ cửa! Tiếng tạch khô khốc giúp bạn bắn tiếp!',
+  'Đạn giả! Tim đập thình thịch nhưng vẫn giữ chặt quyền cầm súng!',
+  'Hú vía! Chưa tới số đâu — bắn thêm phát nữa đi nào!',
 ];
 
 export const BLANK_OPPONENT_QUIPS = [
@@ -105,22 +105,22 @@ export const TTS_POOLS = {
     '{name} vừa lên nòng tinh thần! Ai còn lại bấm sẵn sàng nhanh nào.',
   ],
   matchStart: [
-    'Trận đấu chính thức bắt đầu! Nạp {live} đạn đỏ, {blank} đạn xanh. Lượt đầu tiên thuộc về {starter}!',
-    'Cửa hầm đóng sập! Băng đạn đầu có {live} viên đỏ và {blank} viên xanh. {starter} cầm súng trước!',
-    'Đủ người rồi, khai hỏa thôi! {live} đạn đỏ, {blank} đạn xanh đã xáo kín. Mời {starter} đi nước đầu!',
-    'Ánh đèn neon bật sáng! Nạp {live} đỏ, {blank} xanh vào buồng đạn. {starter} lĩnh xướng phát mở màn!',
+    'Trận đấu chính thức bắt đầu! Phát đồ và nạp {total} viên đạn mới, nhớ nhìn kỹ để tự đếm! Lượt đầu thuộc về {starter}!',
+    'Cửa hầm đóng sập! Đã phát đồ và nạp {total} viên vào khay — tự đếm Đỏ Xanh nhé! {starter} cầm súng trước!',
+    'Đủ người rồi, khai hỏa thôi! {total} viên đạn đã lên khay xáo kín. Mời {starter} đi nước đầu!',
+    'Ánh đèn neon bật sáng! Phát đồ và nạp {total} viên vào buồng đạn. {starter} lĩnh xướng phát mở màn!',
   ],
   reloadRack: [
-    'Hết sạch đạn rồi! Xáo lại băng mới gồm {live} đạn đỏ và {blank} đạn xanh. Phát thêm đồ, tới lượt {next}!',
-    'Tiếng lạch cạch vang lên! Băng đạn mới có {live} viên đỏ, {blank} viên xanh. Mời {next} cầm súng!',
-    'Nạp lại đạn nào anh em ơi! {live} đỏ, {blank} xanh vừa xáo trộn. Lượt của {next}!',
-    'Kéo nòng lên đạn mới! Trong súng giờ có {live} đạn đỏ và {blank} đạn xanh. {next} chuẩn bị bóp cò!',
+    'Hết sạch đạn rồi! Phát thêm đồ và xáo băng mới gồm {total} viên — nhớ nhìn kỹ tự đếm! Tới lượt {next}!',
+    'Tiếng lạch cạch vang lên! Băng đạn mới có {total} viên, tập trung đếm màu trên khay! Mời {next} cầm súng!',
+    'Nạp lại đạn nào anh em ơi! Phát thêm đồ tiếp tế và xáo {total} viên mới. Lượt của {next}!',
+    'Kéo nòng lên đạn mới! Trong súng giờ có {total} viên đạn vừa xáo. {next} chuẩn bị bóp cò!',
   ],
   nextRound: [
-    'Hết hiệp rồi! {winner} xuất sắc giành chiến thắng hiệp vừa rồi! Bước sang hiệp {round}, nạp {live} đạn đỏ và {blank} đạn xanh!',
-    '{winner} ăn gọn hiệp trước! Giờ là hiệp {round} với {live} đỏ, {blank} xanh và bộ đồ mới toanh! {next} đi trước!',
-    'Màn hình chớp sáng sang hiệp {round}! {winner} vừa ghi điểm. Nạp lại {live} đạn đỏ, {blank} đạn xanh, mời {next}!',
-    'Quá căng thẳng! {winner} lấy xong hiệp vừa rồi. Chuẩn bị hiệp {round}: {live} đỏ, {blank} xanh. Tới lượt {next}!',
+    'Hết hiệp rồi! {winner} xuất sắc giành chiến thắng hiệp vừa rồi! Bước sang hiệp {round}, phát đồ và nạp {total} viên mới!',
+    '{winner} ăn gọn hiệp trước! Giờ là hiệp {round} với bộ đồ mới toanh và {total} viên đạn! {next} đi trước!',
+    'Màn hình chớp sáng sang hiệp {round}! {winner} vừa ghi điểm. Nạp lại {total} viên đạn, nhớ tự đếm! Mời {next}!',
+    'Quá căng thẳng! {winner} lấy xong hiệp vừa rồi. Chuẩn bị hiệp {round}: phát đồ mới và {total} viên đạn. Tới lượt {next}!',
   ],
   liveHitOpponent: [
     'Đùng! {actor} bắn thẳng vào {victim}, nổ bay {dmg} tim!',
@@ -143,11 +143,11 @@ export const TTS_POOLS = {
     'Quá đen cho {actor}! Tự bóp cò ăn ngay viên đỏ, bay {dmg} tim!',
   ],
   blankSelf: [
-    'Tạch! Đạn xanh! {actor} hú hồn thoát chết trong gang tấc.',
-    'Cạch một tiếng đầy kịch tính! {actor} gặp đạn giả, tim vẫn còn nguyên.',
-    'May quá trời ơi! Đạn xanh cứu {actor} một bàn thua trông thấy.',
-    'Khói xám bốc nhẹ! {actor} thở phào vì chỉ là viên đạn giả.',
-    'Chưa tới số! {actor} bóp cò dính đạn xanh, bình an vô sự.',
+    'Tạch! Đạn xanh! {actor} hú hồn thoát chết và giữ luôn lượt bắn!',
+    'Cạch một tiếng đầy kịch tính! {actor} gặp đạn giả, tiếp tục cầm súng!',
+    'May quá trời ơi! Đạn xanh cứu {actor} và tặng thêm lượt bắn tiếp!',
+    'Khói xám bốc nhẹ! {actor} quá lì, giữ luôn quyền cầm súng!',
+    'Chưa tới số! {actor} tự bắn dính đạn xanh, giữ nguyên lượt!',
   ],
   blankOpponent: [
     'Tạch! Rất tiếc cho {actor}, đó là đạn xanh! {victim} cười tươi rói.',

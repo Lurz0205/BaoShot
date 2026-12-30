@@ -76,8 +76,8 @@ test('Sprite library loads 68+ pixel art sprites (incl. 8 rank badges), 36 pixel
 
   const voice = new VoiceSfxManager();
   assert.ok(
-    voice.getLoadedStaticClipCount() >= 37,
-    `Expected >= 37 pre-baked TTS Ogg/Opus clips (incl. voice_connected & lobby_open), got ${voice.getLoadedStaticClipCount()}`
+    voice.getLoadedStaticClipCount() >= 39,
+    `Expected >= 39 pre-baked Edge Neural TTS Ogg/Opus clips, got ${voice.getLoadedStaticClipCount()}`
   );
   assert.equal(voice.hasSfx('live_shot'), true);
   assert.equal(voice.hasSfx('blank_shot'), true);
@@ -111,6 +111,8 @@ test('Sprite library loads 68+ pixel art sprites (incl. 8 rank badges), 36 pixel
     'blank_2',
     'blank_3',
     'blank_4',
+    'blank_self_keep_1',
+    'blank_self_keep_2',
     'cuffed_skip_1',
     'cuffed_skip_2',
     'item_adrenaline',
@@ -161,14 +163,14 @@ test('Play-once GIFs (reload, round_clear, fire_live, fire_blank, item_use) vs l
   const lobbyMedia = renderGameBoard(state);
   assertGifPlayback(lobbyMedia, 'lobby', true, 14);
 
-  // Ready -> Reload Shuffle plays ONCE (extended 52-frame 16.7fps showcase & shuffle >= 2.8s!)
+  // Ready -> Public Item Deal + Extended Hardcore Reload Shuffle plays ONCE at 20 FPS (>= 6.5s)!
   setPlayerNameAndReady(state, 'u1', 'Quân Pro', () => 0.4);
   const reloadMedia = renderGameBoard(state);
-  assertGifPlayback(reloadMedia, 'reload_shuffle', false, 48);
-  assert.ok(reloadMedia.fps >= 16, `reload_shuffle should be >= 16fps, got ${reloadMedia.fps}`);
+  assertGifPlayback(reloadMedia, 'reload_shuffle', false, 130);
+  assert.equal(reloadMedia.fps, 20, `reload_shuffle must be 20fps, got ${reloadMedia.fps}`);
   assert.ok(
-    reloadMedia.durationMs >= 2800,
-    `reload_shuffle should be >= 2800ms so players can count shells, got ${reloadMedia.durationMs}`
+    reloadMedia.durationMs >= 6500,
+    `reload_shuffle (with item deal + hardcore shell drop) should be >= 6500ms, got ${reloadMedia.durationMs}`
   );
 
   // forceStatic returns an instant pixel-identical static PNG so Discord never replays finished play-once GIFs on click!
@@ -178,7 +180,7 @@ test('Play-once GIFs (reload, round_clear, fire_live, fire_blank, item_use) vs l
   assert.equal(staticSnap.height, 400);
   assert.deepEqual(Array.from(staticSnap.buffer.subarray(0, 4)), [0x89, 0x50, 0x4e, 0x47]);
 
-  // Fire Live (lethal!) plays ONCE BEFORE round break!
+  // Fire Live (lethal!) plays ONCE at 20 FPS >= 5.0s BEFORE round break!
   state.currentTurn = 0;
   state.players[1].hp = 1;
   state.chamber = ['live', 'blank'];
@@ -186,8 +188,9 @@ test('Play-once GIFs (reload, round_clear, fire_live, fire_blank, item_use) vs l
   assert.equal(shotLive.hasPendingTransition, true);
   assert.equal(state.pendingTransition?.kind, 'round_break');
   const fireLiveMedia = renderGameBoard(state);
-  assertGifPlayback(fireLiveMedia, 'fire_live', false, 22);
-  assert.ok(fireLiveMedia.fps >= 16, `fire_live should be >= 16fps, got ${fireLiveMedia.fps}`);
+  assertGifPlayback(fireLiveMedia, 'fire_live', false, 100);
+  assert.equal(fireLiveMedia.fps, 20, `fire_live must be 20fps, got ${fireLiveMedia.fps}`);
+  assert.ok(fireLiveMedia.durationMs >= 5000, `fire_live must be >= 5000ms, got ${fireLiveMedia.durationMs}`);
 
   // Between-Rounds Ready-Up Intermission LOOPS calmly while waiting!
   applyPendingTransition(state, () => 0.4);
@@ -195,19 +198,23 @@ test('Play-once GIFs (reload, round_clear, fire_live, fire_blank, item_use) vs l
   const intermissionMedia = renderGameBoard(state);
   assertGifPlayback(intermissionMedia, 'round_intermission', true, 12);
 
-  // Human clicks Ready -> Round Clear + Extended Reload Cutscene plays ONCE!
+  // Human clicks Ready -> Round Clear + Public Item Deal + Extended Reload Cutscene plays ONCE at 20 FPS!
   setPlayerReadyForNextRound(state, 'u1', () => 0.4);
   const roundClearMedia = renderGameBoard(state);
-  assertGifPlayback(roundClearMedia, 'round_clear', false, 56);
+  assertGifPlayback(roundClearMedia, 'round_clear', false, 150);
+  assert.equal(roundClearMedia.fps, 20);
+  assert.ok(roundClearMedia.durationMs >= 7500, `round_clear must be >= 7500ms, got ${roundClearMedia.durationMs}`);
 
-  // Fire Blank plays ONCE
+  // Fire Blank (self-shot -> keeps turn!) plays ONCE at 20 FPS >= 5.0s
   state.currentTurn = 0;
   state.chamber = ['blank', 'live'];
-  shootShotgun(state, 'u1', 'opponent', () => 0.4);
+  shootShotgun(state, 'u1', 'self', () => 0.4);
   const fireBlankMedia = renderGameBoard(state);
-  assertGifPlayback(fireBlankMedia, 'fire_blank', false, 18);
+  assertGifPlayback(fireBlankMedia, 'fire_blank', false, 100);
+  assert.equal(fireBlankMedia.fps, 20);
+  assert.ok(fireBlankMedia.durationMs >= 5000, `fire_blank must be >= 5000ms, got ${fireBlankMedia.durationMs}`);
 
-  // Dedicated Adrenaline Steal GIF (electric tether rip + instant activation) plays ONCE at >= 16 FPS!
+  // Dedicated Adrenaline Steal GIF (electric tether rip + instant activation) plays ONCE at 20 FPS >= 5.0s!
   state.currentTurn = 0;
   state.players[0].items = ['adrenaline'];
   state.players[1].items = ['handsaw'];
@@ -218,19 +225,22 @@ test('Play-once GIFs (reload, round_clear, fire_live, fire_blank, item_use) vs l
   });
   assert.equal(state.lastVisual.kind, 'adrenaline_steal');
   const adrenalineMedia = renderGameBoard(state);
-  assertGifPlayback(adrenalineMedia, 'adrenaline_steal', false, 24);
+  assertGifPlayback(adrenalineMedia, 'adrenaline_steal', false, 100);
+  assert.equal(adrenalineMedia.fps, 20, `adrenaline_steal must be 20fps, got ${adrenalineMedia.fps}`);
   assert.ok(
-    adrenalineMedia.fps >= 16,
-    `adrenaline_steal should be >= 16fps, got ${adrenalineMedia.fps}`
+    adrenalineMedia.durationMs >= 5000,
+    `adrenaline_steal must be >= 5000ms, got ${adrenalineMedia.durationMs}`
   );
 
-  // Standard Item Use plays ONCE
+  // Standard Item Use plays ONCE at 20 FPS >= 5.0s
   state.currentTurn = 0;
   state.chamber = ['blank'];
   state.players[0].items = ['burner_phone'];
   const phone = useItem(state, 'u1', 'burner_phone', { rng: () => 0.4 });
   const itemMedia = renderGameBoard(state);
-  assertGifPlayback(itemMedia, 'item_use', false, 14);
+  assertGifPlayback(itemMedia, 'item_use', false, 100);
+  assert.equal(itemMedia.fps, 20);
+  assert.ok(itemMedia.durationMs >= 5000, `item_use must be >= 5000ms, got ${itemMedia.durationMs}`);
 
   const intelMedia = renderPrivateIntelCard(phone.privateIntel!);
   assert.deepEqual(Array.from(intelMedia.buffer.subarray(0, 4)), [0x89, 0x50, 0x4e, 0x47]);
@@ -307,6 +317,18 @@ test('Enlarged direct-attachment board (embeds: []), 4P Multi, Rank Profile Card
   );
   const expectedTurnName = multi.players[multi.currentTurn].name.toUpperCase();
   assert.ok(multiPayload.content.includes(`LƯỢT ${expectedTurnName}`));
+  // Hardcore no-spoiler guarantee: combat header must ONLY show total unknown shells, NEVER Red/Blue counts!
+  assert.equal(
+    multiPayload.content.includes('px_shell_live'),
+    false,
+    'Combat header must NOT show Red shell count!'
+  );
+  assert.equal(
+    multiPayload.content.includes('px_shell_blank'),
+    false,
+    'Combat header must NOT show Blue shell count!'
+  );
+  assert.ok(multiPayload.content.includes('viên'), 'Combat header must show total remaining shells');
 
   // Leaderboard pixel art PNG card (640x400)
   const sampleEntry = {

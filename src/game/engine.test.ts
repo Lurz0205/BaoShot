@@ -112,9 +112,18 @@ test('Last shell in rack queues Reload Shuffle cutscene via applyPendingTransiti
   const trans = applyPendingTransition(state, rng);
   assert.equal(trans.ok, true);
   assert.equal(state.lastVisual.kind, 'reload', 'Reload shuffle animation must trigger now!');
+  assert.ok(
+    Array.isArray(state.lastVisual.dealtItems) && state.lastVisual.dealtItems.length > 0,
+    'Reload must expose dealtItems so everyone sees items being dealt!'
+  );
   assert.equal(trans.soundEffect, 'reload');
   assert.ok(state.chamber.length >= 3, 'New rack must be loaded');
   assert.equal(state.pendingTransition, undefined);
+  // Hardcore no-spoiler guarantee: feed & TTS must NEVER disclose exact Red/Blue shell counts!
+  const latestFeed = state.feed[state.feed.length - 1] ?? '';
+  assert.equal(/\d+\s*Đỏ/i.test(latestFeed), false, `Feed must NOT spoil Red shell count: ${latestFeed}`);
+  assert.equal(/\d+\s*Xanh/i.test(latestFeed), false, `Feed must NOT spoil Blue shell count: ${latestFeed}`);
+  assert.equal(/\d+\s*viên\s*đạn\s*đỏ/i.test(trans.ttsNarration ?? ''), false, 'TTS must NOT spoil Red count');
 });
 
 test('Round end plays lethal shot GIF first, pauses on calm Between-Rounds Ready-Up, then starts Round 2 when Ready', () => {
@@ -233,24 +242,34 @@ test('Multiplayer 3-4 player mode supports early start, targeted shooting, elimi
   assert.equal(state.winnerSeat, 1);
 });
 
-test('Shooting BLANK or LIVE always swaps turn (unless cuffed) and Beer last-shell queues reload', () => {
+test('Blank self-shot KEEPS turn, blank opponent-shot SWAPS turn, 20fps SFX sync (1800ms/1400ms), and Beer last-shell queues reload', () => {
   const rng = makeRng([0.4]);
   const { state } = startSoloMatch(rng);
   state.currentTurn = 0;
-  state.chamber = ['blank', 'live', 'blank'];
+  state.chamber = ['blank', 'blank', 'live'];
 
-  const r1 = shootShotgun(state, 'u1', 'self', rng);
-  assert.equal(r1.ok, true);
-  assert.equal(state.currentTurn, 1, 'Blank self-shot MUST swap turn');
-  assert.equal(r1.soundDelayMs, 540);
-  assert.equal(r1.voiceCue?.matchSentenceKey, 'blank_act:0');
+  // 1) Shooting SELF with BLANK keeps turn!
+  const rSelf = shootShotgun(state, 'u1', 'self', rng);
+  assert.equal(rSelf.ok, true);
+  assert.equal(state.currentTurn, 0, 'Blank self-shot MUST KEEP turn!');
+  assert.equal(rSelf.soundDelayMs, 1800, 'Gunshot SFX must sync with 20 FPS Frame 36 (1800ms)');
+  assert.equal(rSelf.voiceCue?.matchSentenceKey, 'blank_keep:0');
+  assert.ok(rSelf.voiceCue?.clipId?.startsWith('blank_self_keep_'));
 
-  // Beer ejecting last shell queues reload cutscene
+  // 2) Shooting OPPONENT with BLANK swaps turn!
+  const rOpp = shootShotgun(state, 'u1', 'opponent', rng);
+  assert.equal(rOpp.ok, true);
+  assert.equal(state.currentTurn, 1, 'Blank opponent-shot MUST SWAP turn!');
+  assert.equal(rOpp.soundDelayMs, 1800);
+  assert.equal(rOpp.voiceCue?.matchSentenceKey, 'blank_act:0');
+
+  // 3) Beer ejecting last shell syncs at 1400ms (Frame 28 @ 20 FPS) and queues reload cutscene
   state.currentTurn = 0;
   state.chamber = ['live'];
   state.players[0].items = ['beer'];
   const beerRes = useItem(state, 'u1', 'beer', { rng });
   assert.equal(beerRes.ok, true);
+  assert.equal(beerRes.soundDelayMs, 1400, 'Beer eject SFX must sync with 20 FPS Frame 28 (1400ms)');
   assert.equal(beerRes.hasPendingTransition, true);
   assert.equal(state.pendingTransition?.kind, 'reload_rack');
 });
@@ -353,7 +372,7 @@ test('8-Tier Rank Ladder & EconomyStore settle fixed ±2 RP per player with floo
   }
 });
 
-test('Dealer AI adapts to always-swap-turn rule and TTS chunker splits cleanly', () => {
+test('Dealer AI adapts to blank-self-keeps-turn rule and TTS chunker splits cleanly', () => {
   const rng = makeRng([0.5]);
   const { state } = startSoloMatch(rng);
   state.currentTurn = 1;
@@ -362,6 +381,12 @@ test('Dealer AI adapts to always-swap-turn rule and TTS chunker splits cleanly',
   const mem = createDealerMemory();
   mem.knownCurrentShell = 'live';
   assert.deepEqual(decideDealerMove(state, mem, rng), { type: 'item', itemId: 'handsaw' });
+
+  // When Dealer knows current shell is BLANK, Dealer shoots SELF to keep turn!
+  state.chamber = ['blank', 'live'];
+  state.players[1].items = [];
+  mem.knownCurrentShell = 'blank';
+  assert.deepEqual(decideDealerMove(state, mem, rng), { type: 'shoot', target: 'self' });
 
   const chunks = splitTtsChunks(
     '[BẮN] **Minh Khôi** bóp cò! Đạn đỏ nổ vang trời, gây 2 sát thương cực mạnh! Chủ Sòng còn đúng 1 tim, chuẩn bị xáo lại băng đạn mới ngay bây giờ!',

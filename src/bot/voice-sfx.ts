@@ -19,6 +19,7 @@ import {
 } from '@discordjs/voice';
 import type { VoiceBasedChannel } from 'discord.js';
 import type { VoiceNarrationCue } from '../game/types';
+import { fetchEdgeNeuralTtsMp3 } from './edge-tts';
 
 export type SoundEffectKind = 'live_shot' | 'blank_shot' | 'reload';
 
@@ -138,8 +139,7 @@ async function fetchGoogleTtsMp3(chunk: string): Promise<Buffer> {
 }
 
 /**
- * Converts MP3 buffer to 48kHz stereo Ogg/Opus (matching our pre-baked bank's exact
- * `atempo=1.08` crisp cadence so live/pre-warmed sentences blend seamlessly with pre-baked clips!).
+ * Converts MP3 buffer to 48kHz stereo Ogg/Opus cleanly (no tempo pitch artifacts — Edge Neural controls cadence natively!).
  */
 function transcodeMp3ToOggOpus(mp3Buffer: Buffer): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -154,8 +154,6 @@ function transcodeMp3ToOggOpus(mp3Buffer: Buffer): Promise<Buffer> {
         'mp3',
         '-i',
         'pipe:0',
-        '-filter:a',
-        'atempo=1.08',
         '-ar',
         '48000',
         '-ac',
@@ -163,7 +161,7 @@ function transcodeMp3ToOggOpus(mp3Buffer: Buffer): Promise<Buffer> {
         '-c:a',
         'libopus',
         '-b:a',
-        '40k',
+        '44k',
         '-f',
         'ogg',
         'pipe:1',
@@ -313,8 +311,12 @@ export class VoiceSfxManager {
           sentence: `Đùng! ${cleanName} dính đạn đỏ, mất một tim!`,
         },
         {
+          key: `blank_keep:${p.seat}`,
+          sentence: `Tạch! ${cleanName} tự bắn trúng đạn xanh, giữ luôn lượt bắn!`,
+        },
+        {
           key: `blank_act:${p.seat}`,
-          sentence: `Tạch! ${cleanName} bóp cò trúng đạn xanh, đổi lượt!`,
+          sentence: `Tạch! ${cleanName} bắn trúng đạn xanh, đổi lượt!`,
         },
         {
           key: `x2:${p.seat}`,
@@ -526,7 +528,18 @@ export class VoiceSfxManager {
 
     const promise = (async (): Promise<Buffer | null> => {
       try {
-        const mp3 = await fetchGoogleTtsMp3(chunk);
+        let mp3: Buffer;
+        try {
+          mp3 = await fetchEdgeNeuralTtsMp3(chunk, {
+            voice: 'vi-VN-NamMinhNeural',
+            rate: '+5%',
+            timeoutMs: 5500,
+          });
+        } catch (edgeErr) {
+          const edgeMsg = edgeErr instanceof Error ? edgeErr.message : String(edgeErr);
+          console.warn(`[voice-tts] Edge Neural fallback -> Google TTS (${edgeMsg})`);
+          mp3 = await fetchGoogleTtsMp3(chunk);
+        }
         const ogg = await transcodeMp3ToOggOpus(mp3);
         if (this.ttsOggCache.size >= TTS_CACHE_MAX) {
           const oldestKey = this.ttsOggCache.keys().next().value;

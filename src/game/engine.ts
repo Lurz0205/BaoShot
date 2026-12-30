@@ -355,7 +355,7 @@ export function startRoundRack(
   state: GameState,
   rng: () => number = Math.random,
   isNewRound = false
-): void {
+): Array<{ seat: PlayerSeat; items: ItemId[] }> {
   const cfg = getRoundConfig(state.round, state.maxRounds, state.players.length);
   if (isNewRound) {
     for (const p of state.players) {
@@ -376,13 +376,16 @@ export function startRoundRack(
   state.barrelSawed = false;
   state.pendingAdrenaline = false;
 
+  const dealtItems: Array<{ seat: PlayerSeat; items: ItemId[] }> = [];
   if (cfg.itemsPerReload > 0) {
     for (const p of state.players) {
       if (p.id && p.hp > 0) {
-        dealItemsToPlayer(p, cfg.itemsPerReload, rng);
+        const added = dealItemsToPlayer(p, cfg.itemsPerReload, rng);
+        dealtItems.push({ seat: p.seat, items: added });
       }
     }
   }
+  return dealtItems;
 }
 
 function finalizeMatchStart(
@@ -404,20 +407,22 @@ function finalizeMatchStart(
   state.round = 1;
   state.currentTurn =
     state.mode === 'dealer' ? 0 : Math.floor(rng() * state.players.length);
-  startRoundRack(state, rng, true);
+  const dealtItems = startRoundRack(state, rng, true);
 
   const starter = state.players[state.currentTurn].name;
   const roster = state.players.map((p) => p.name).join(' vs ');
   const roundLabel =
     state.maxRounds === 1 ? 'ĐẤU 1 HIỆP SINH TỬ' : `HIỆP 1/${state.maxRounds}`;
+  const totalShells = state.chamber.length;
 
   state.feed = [
     `[KHAI HỎA] ${roster} — Đủ ${state.players.length}/${state.players.length} sẵn sàng!`,
-    `[NẠP ĐẠN] ${roundLabel}: ${state.rackLiveTotal} Đỏ / ${state.rackBlankTotal} Xanh — Lượt đầu: ${starter}.`,
+    `[NẠP ĐẠN] ${roundLabel}: Phát đồ + nạp ${totalShells} viên (tự đếm Đỏ/Xanh!) — Lượt đầu: ${starter}.`,
   ];
   state.lastVisual = {
     kind: 'reload',
     actorSeat: state.currentTurn,
+    dealtItems,
     seq: state.lastVisual.seq + 1,
   };
   state.updatedAt = Date.now();
@@ -433,8 +438,7 @@ function finalizeMatchStart(
     ttsNarration: pickTts(
       'matchStart',
       {
-        live: state.rackLiveTotal,
-        blank: state.rackBlankTotal,
+        total: totalShells,
         starter,
       },
       rng
@@ -799,15 +803,17 @@ export function applyPendingTransition(
   }
 
   // Reload new rack within the same round
-  startRoundRack(state, rng, false);
+  const dealtItems = startRoundRack(state, rng, false);
   const nextName = state.players[state.currentTurn].name;
+  const totalShells = state.chamber.length;
   state.feed = pushFeed(
     state.feed,
-    `[NẠP BĂNG MỚI] Hết đạn! Xáo ${state.rackLiveTotal} Đỏ / ${state.rackBlankTotal} Xanh + phát thêm đồ — Lượt: ${nextName}.`
+    `[NẠP BĂNG MỚI] Hết đạn! Phát đồ + xáo ${totalShells} viên mới (tự đếm Đỏ/Xanh!) — Lượt: ${nextName}.`
   );
   state.lastVisual = {
     kind: 'reload',
     actorSeat: state.currentTurn,
+    dealtItems,
     seq: state.lastVisual.seq + 1,
   };
   state.updatedAt = Date.now();
@@ -825,8 +831,7 @@ export function applyPendingTransition(
     ttsNarration: pickTts(
       'reloadRack',
       {
-        live: state.rackLiveTotal,
-        blank: state.rackBlankTotal,
+        total: totalShells,
         next: nextName,
       },
       rng
@@ -879,17 +884,19 @@ export function setPlayerReadyForNextRound(
   state.currentTurn = nextStarter;
   state.intermissionWinnerName = undefined;
   state.intermissionNextStarterSeat = undefined;
-  startRoundRack(state, rng, true);
+  const dealtItems = startRoundRack(state, rng, true);
 
   const starterName = state.players[state.currentTurn].name;
+  const totalShells = state.chamber.length;
   state.feed = pushFeed(
     state.feed,
-    `[HIỆP ${state.round}/${state.maxRounds}] Hồi full tim + nạp ${state.rackLiveTotal} Đỏ / ${state.rackBlankTotal} Xanh — Lượt: ${starterName}.`
+    `[HIỆP ${state.round}/${state.maxRounds}] Hồi full tim + phát đồ + nạp ${totalShells} viên (tự đếm Đỏ/Xanh!) — Lượt: ${starterName}.`
   );
   state.lastVisual = {
     kind: 'round_clear',
     actorSeat: state.currentTurn,
     roundWinnerName: prevWinner,
+    dealtItems,
     seq: state.lastVisual.seq + 1,
   };
   state.updatedAt = Date.now();
@@ -900,7 +907,7 @@ export function setPlayerReadyForNextRound(
     triggerDealerTurn:
       state.phase === 'playing' && state.players[state.currentTurn].isBot,
     soundEffect: 'reload',
-    soundDelayMs: 650,
+    soundDelayMs: 450,
     voiceCue: {
       clipId: pickRandom(['next_round_1', 'next_round_2'], rng),
     },
@@ -909,8 +916,7 @@ export function setPlayerReadyForNextRound(
       {
         winner: prevWinner,
         round: state.round,
-        live: state.rackLiveTotal,
-        blank: state.rackBlankTotal,
+        total: totalShells,
         next: starterName,
       },
       rng
@@ -1041,6 +1047,7 @@ export function shootShotgun(
   const queuedTransition = ((s: GameState) => s.pendingTransition)(state);
 
   // Pick BOTH a natural pre-warmed player-name sentence AND a 0ms generic fallback clip!
+  const blankSelfKeepTurn = shell === 'blank' && isSelf;
   let shotClipId: string;
   let namedKey: string;
   if (shell === 'live') {
@@ -1054,6 +1061,9 @@ export function shootShotgun(
       shotClipId = pickRandom(['live_hit_1', 'live_hit_2', 'live_hit_3', 'live_hit_4'], rng);
       namedKey = `hit:${targetSeat}`;
     }
+  } else if (blankSelfKeepTurn) {
+    shotClipId = pickRandom(['blank_self_keep_1', 'blank_self_keep_2'], rng);
+    namedKey = `blank_keep:${actorSeat}`;
   } else {
     shotClipId = pickRandom(['blank_1', 'blank_2', 'blank_3', 'blank_4'], rng);
     namedKey = `blank_act:${actorSeat}`;
@@ -1070,6 +1080,15 @@ export function shootShotgun(
   } else if (post.eventType === 'round_break') {
     const rw = queuedTransition?.roundWinnerName ?? actor.name;
     ttsNarration = `${ttsNarration} ${rw} đã hạ gục đối thủ kết thúc hiệp ${state.round}!`;
+  } else if (blankSelfKeepTurn) {
+    // Classic Buckshot Roulette rule: Blank shot on SELF -> KEEPS TURN!
+    if (actor.jammed) {
+      actor.jammed = false;
+    }
+    state.currentTurn = actorSeat;
+    if (queuedTransition) {
+      queuedTransition.nextStarterSeat = actorSeat;
+    }
   } else {
     if (post.eliminatedSeat !== undefined && post.eliminatedName && post.aliveLeft) {
       voiceCue = {
@@ -1121,8 +1140,8 @@ export function shootShotgun(
     triggerDealerTurn,
     hasPendingTransition,
     soundEffect: shell === 'live' ? 'live_shot' : 'blank_shot',
-    // Synced precisely with the 16.7fps GIF aim phase (9 frames * 60ms = 540ms) so sound hits right on muzzle blast / click!
-    soundDelayMs: 540,
+    // Synced precisely with the 20fps GIF suspense aim phase (36 frames * 50ms = 1800ms) so SFX hits right on muzzle blast / dry click!
+    soundDelayMs: 1800,
     voiceCue,
     ttsNarration,
   };
@@ -1268,7 +1287,7 @@ export function useItem(
     case 'beer': {
       const ejected = state.chamber.shift();
       soundEffect = 'reload';
-      soundDelayMs = 240;
+      soundDelayMs = 1400;
       if (ejected) {
         ejectedShell = ejected;
         state.spentShells.push(ejected);

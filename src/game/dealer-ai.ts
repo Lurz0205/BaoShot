@@ -72,11 +72,7 @@ export function decideDealerMove(
     if (has('inverter')) {
       return { type: 'item', itemId: 'inverter' };
     }
-    // Or eject blank with beer without losing turn!
-    if (has('beer') && totalLeft > 1) {
-      return { type: 'item', itemId: 'beer' };
-    }
-    // Safe blank shot (turn swaps either way)
+    // Classic Buckshot rule: shooting SELF with a known BLANK keeps turn for FREE (no need to waste Beer!)
     return { type: 'shoot', target: 'self' };
   }
 
@@ -128,8 +124,11 @@ export function decideDealerMove(
     return { type: 'item', itemId: 'jammer' };
   }
 
-  // 7) Under always-swap-turn rule, shooting opponent is always safer than risking self-damage
+  // 7) Classic Buckshot probability play: shoot SELF if mostly blanks (to keep turn!), otherwise shoot opponent
   const liveProb = totalLeft > 0 ? remLive / totalLeft : 0.5;
+  if (liveProb < 0.45 && !state.barrelSawed) {
+    return { type: 'shoot', target: 'self' };
+  }
   if (has('handsaw') && !state.barrelSawed && liveProb >= 0.65) {
     return { type: 'item', itemId: 'handsaw' };
   }
