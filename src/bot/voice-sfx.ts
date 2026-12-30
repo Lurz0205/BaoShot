@@ -14,6 +14,7 @@ import {
   getVoiceConnection,
   joinVoiceChannel,
   type AudioPlayer,
+  type AudioResource,
   type VoiceConnection,
 } from '@discordjs/voice';
 import type { VoiceBasedChannel } from 'discord.js';
@@ -47,6 +48,7 @@ interface GuildVoiceState {
   channelName: string;
   queue: QueuedAudioItem[];
   processing: boolean;
+  currentResource: AudioResource | null;
   pendingTimers: Set<NodeJS.Timeout>;
   idleWaiters: Set<() => void>;
 }
@@ -258,6 +260,16 @@ export class VoiceSfxManager {
     return this.staticClipBank.size;
   }
 
+  hasStaticClip(clipId: string): boolean {
+    this.ensureBanksLoaded();
+    return this.staticClipBank.has(clipId);
+  }
+
+  hasSfx(kind: SoundEffectKind): boolean {
+    this.ensureBanksLoaded();
+    return this.sfxBank.has(kind);
+  }
+
   isConnected(guildId?: string): boolean {
     if (!guildId) return false;
     return this.guilds.has(guildId);
@@ -271,8 +283,8 @@ export class VoiceSfxManager {
   /**
    * Background-warms a curated set of COMPLETE, natural Vietnamese sentences containing each player's
    * real chosen name (hit, x2, self-shot, blank, handcuff, adrenaline steal, round win, match victory).
-   * Synthesized as whole fluent sentences (NEVER spliced!), ready within ~1.5-2s during the opening
-   * reload shuffle, and deleted automatically via `clearMatchVoices(matchId)` when the match ends!
+   * Supports incremental calls (e.g. warming as each player readies in lobby + finishing on match start),
+   * skips keys already synthesized, and frees memory automatically via `clearMatchVoices(matchId)`.
    */
   warmMatchVoices(
     matchId: string,
@@ -283,8 +295,11 @@ export class VoiceSfxManager {
     if (!guildId || !this.guilds.has(guildId)) return;
     this.ensureBanksLoaded();
 
-    const bank = new Map<string, Buffer>();
-    this.matchVoiceBanks.set(matchId, bank);
+    let bank = this.matchVoiceBanks.get(matchId);
+    if (!bank) {
+      bank = new Map<string, Buffer>();
+      this.matchVoiceBanks.set(matchId, bank);
+    }
 
     const active = players.filter((p) => Boolean(p.id));
     const jobs: Array<{ key: string; sentence: string }> = [];
@@ -341,16 +356,20 @@ export class VoiceSfxManager {
       }
     }
 
-    // Run 2 lightweight concurrent workers so combat clips warm up during the opening shuffle (~1.5-2s)
+    const pendingJobs = jobs.filter((j) => !bank!.has(j.key));
+    if (pendingJobs.length === 0) return;
+
+    // Run 2 lightweight concurrent workers so combat clips warm up during lobby/opening shuffle (~1.5-2s)
     void (async () => {
       let cursor = 0;
       const runWorker = async () => {
-        while (cursor < jobs.length) {
+        while (cursor < pendingJobs.length) {
           if (!this.matchVoiceBanks.has(matchId) || !this.guilds.has(guildId)) return;
-          const job = jobs[cursor++];
+          const job = pendingJobs[cursor++];
+          if (bank!.has(job.key)) continue;
           const ogg = await this.getOrSynthesizeTtsOgg(job.sentence);
           if (ogg && this.matchVoiceBanks.has(matchId)) {
-            bank.set(job.key, ogg);
+            bank!.set(job.key, ogg);
           }
           await new Promise((r) => setTimeout(r, 60));
         }
@@ -401,18 +420,29 @@ export class VoiceSfxManager {
         channelName: channel.name,
         queue: [],
         processing: false,
+        currentResource: null,
         pendingTimers: new Set(),
         idleWaiters: new Set(),
       };
 
-      player.on(AudioPlayerStatus.Idle, () => {
-        state.processing = false;
-        void this.pumpQueue(guildId);
-        this.notifyIdleIfQuiet(guildId);
+      // Guard with `oldState.resource === state.currentResource` so an async Idle event from
+      // stopping a previous sound NEVER races with and cuts off a newly-started SFX!
+      player.on('stateChange', (oldState, newState) => {
+        if (
+          oldState.status !== AudioPlayerStatus.Idle &&
+          newState.status === AudioPlayerStatus.Idle &&
+          oldState.resource === state.currentResource
+        ) {
+          state.currentResource = null;
+          state.processing = false;
+          void this.pumpQueue(guildId);
+          this.notifyIdleIfQuiet(guildId);
+        }
       });
 
       player.on('error', (err) => {
         console.warn(`[voice] Audio player error in guild ${guildId}:`, err.message);
+        state.currentResource = null;
         state.processing = false;
         void this.pumpQueue(guildId);
         this.notifyIdleIfQuiet(guildId);
@@ -465,8 +495,10 @@ export class VoiceSfxManager {
     if (!guildId || !this.guilds.has(guildId)) return;
     this.ensureBanksLoaded();
 
+    // If a 0ms static clip exists as instant fallback (or match sentence is already warmed),
+    // NEVER waste Render CPU/network dynamically synthesizing fallback text that won't be played!
     if (voiceCue?.clipId && this.staticClipBank.has(voiceCue.clipId)) {
-      if (!voiceCue.matchSentenceKey) return;
+      return;
     }
     if (voiceCue?.matchSentenceKey && matchId) {
       const bank = this.matchVoiceBanks.get(matchId);
@@ -541,15 +573,24 @@ export class VoiceSfxManager {
 
     const delay = Math.max(0, Math.round(cue.delayMs ?? 0));
 
+    // When a new combat SFX cue arrives, cancel any stale delayed audio timers from an older turn!
+    if (hasSfx) {
+      for (const oldTimer of state.pendingTimers) {
+        clearTimeout(oldTimer);
+      }
+      state.pendingTimers.clear();
+    }
+
     const triggerNow = () => {
       const liveState = this.guilds.get(guildId);
       if (!liveState) return;
 
       if (hasSfx) {
         liveState.queue.length = 0;
-        if (liveState.player.state.status === AudioPlayerStatus.Playing) {
+        liveState.currentResource = null;
+        liveState.processing = false;
+        if (liveState.player.state.status !== AudioPlayerStatus.Idle) {
           liveState.player.stop(true);
-          liveState.processing = false;
         }
       } else if (liveState.queue.length > 3) {
         liveState.queue.splice(0, liveState.queue.length - 2);
@@ -694,9 +735,11 @@ export class VoiceSfxManager {
       const resource = createAudioResource(stream, {
         inputType: StreamType.OggOpus,
       });
+      stillAlive.currentResource = resource;
       stillAlive.player.play(resource);
     } catch (err) {
       console.warn(`[voice] Failed playing queued item:`, err);
+      state.currentResource = null;
       state.processing = false;
       void this.pumpQueue(guildId);
     }

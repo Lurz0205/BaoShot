@@ -76,8 +76,72 @@ test('Sprite library loads 68+ pixel art sprites (incl. 8 rank badges), 36 pixel
 
   const voice = new VoiceSfxManager();
   assert.ok(
-    voice.getLoadedStaticClipCount() >= 35,
-    `Expected >= 35 pre-baked TTS Ogg/Opus clips, got ${voice.getLoadedStaticClipCount()}`
+    voice.getLoadedStaticClipCount() >= 37,
+    `Expected >= 37 pre-baked TTS Ogg/Opus clips (incl. voice_connected & lobby_open), got ${voice.getLoadedStaticClipCount()}`
+  );
+  assert.equal(voice.hasSfx('live_shot'), true);
+  assert.equal(voice.hasSfx('blank_shot'), true);
+  assert.equal(voice.hasSfx('reload'), true);
+  assert.equal(voice.hasStaticClip('voice_connected'), true);
+  assert.equal(voice.hasStaticClip('lobby_open'), true);
+
+  // Audit EVERY clipId referenced across engine.ts and session-manager.ts to guarantee zero broken voice clips!
+  const expectedClips = [
+    'voice_connected',
+    'lobby_open',
+    'match_start_1',
+    'match_start_2',
+    'reload_1',
+    'reload_2',
+    'reload_3',
+    'round_break_1',
+    'round_break_2',
+    'next_round_1',
+    'next_round_2',
+    'live_hit_1',
+    'live_hit_2',
+    'live_hit_3',
+    'live_hit_4',
+    'live_x2_1',
+    'live_x2_2',
+    'live_x2_3',
+    'live_self_1',
+    'live_self_2',
+    'blank_1',
+    'blank_2',
+    'blank_3',
+    'blank_4',
+    'cuffed_skip_1',
+    'cuffed_skip_2',
+    'item_adrenaline',
+    'item_beer',
+    'item_burner_phone',
+    'item_cigarettes',
+    'item_expired_meds_heal',
+    'item_expired_meds_poison',
+    'item_handcuffs',
+    'item_handsaw',
+    'item_inverter',
+    'item_jammer',
+    'item_magnifying_glass',
+  ];
+  for (const clipId of expectedClips) {
+    assert.equal(voice.hasStaticClip(clipId), true, `Missing pre-baked TTS clip: ${clipId}.ogg`);
+    const buf = fs.readFileSync(path.join(process.cwd(), 'assets/audio/tts', `${clipId}.ogg`));
+    assert.equal(buf.subarray(0, 4).toString('ascii'), 'OggS', `${clipId}.ogg must be valid Ogg/Opus`);
+    assert.ok(buf.length > 4000, `${clipId}.ogg looks suspiciously empty (${buf.length} bytes)`);
+  }
+
+  // Ensure session-manager voice join handlers NEVER play match_start clips!
+  const smSource = fs.readFileSync(path.join(process.cwd(), 'src/bot/session-manager.ts'), 'utf8');
+  assert.equal(
+    smSource.includes("clipId: 'match_start_1'"),
+    false,
+    'Voice join greeting must NOT play match_start_1!'
+  );
+  assert.ok(
+    smSource.includes("clipId: 'voice_connected'"),
+    'Voice join greeting must use dedicated voice_connected clip'
   );
 });
 

@@ -60,12 +60,14 @@ interface ActiveSession {
   state: GameState;
   dealerMemory: DealerMemory;
   boardMessage?: Message;
-  busy: boolean;
+  /** Tracks whether the currently displayed boardMessage holds an animated GIF (true) or static PNG (false) */
+  currentMediaIsGif: boolean;
   /** Per-user latest ephemeral intel message (deleted cleanly before sending fresh intel at bottom!) */
   lastPrivateMsg: Map<
     string,
     { interaction: ButtonInteraction | StringSelectMenuInteraction; messageId: string }
   >;
+  busy: boolean;
 }
 
 const SESSION_IDLE_TTL_MS = 20 * 60 * 1000;
@@ -254,24 +256,83 @@ export class GameSessionManager {
   }
 
   /**
-   * Unlocks board controls. In `playing` phase, swaps the finished play-once GIF cleanly to a
-   * crisp static 640x400 PNG snapshot of the settled board so Discord NEVER replays the previous
-   * turn's GIF when a player clicks Shoot, Use Item, or any utility button!
+   * Publishes a fresh board message with the new GIF/PNG attachment and immediately deletes
+   * the previous board message so the channel ALWAYS stays clean with strictly 1 single board!
+   * Why send-fresh + delete-old instead of editing in-place?
+   * Editing a Discord message that currently holds an animated `.gif` triggers a known Discord
+   * client re-render bug that briefly replays 150-400ms of the OLD GIF from frame 0 while the
+   * new attachment downloads. Mounting a brand-new message makes old-GIF flicker 100% impossible!
+   */
+  private async replaceBoardMessage(
+    session: ActiveSession,
+    payload: ReturnType<typeof buildBoardPayloadWithMeta>['payload'],
+    isAnimated: boolean
+  ): Promise<boolean> {
+    const oldMsg = session.boardMessage;
+    if (!oldMsg) return false;
+
+    const ch = oldMsg.channel;
+    if (ch && ch.isSendable()) {
+      try {
+        const newMsg = await ch.send({
+          content: payload.content,
+          embeds: payload.embeds,
+          files: payload.files,
+          components: payload.components,
+        });
+        session.boardMessage = newMsg;
+        session.state.messageId = newMsg.id;
+        session.currentMediaIsGif = isAnimated;
+        // Delete previous board right after new message lands -> zero blank gap, strictly 1 board!
+        void oldMsg.delete().catch(() => {});
+        return true;
+      } catch (err) {
+        console.warn('[board-replace] channel.send fallback to edit:', err);
+      }
+    }
+
+    try {
+      await oldMsg.edit(payload);
+      session.currentMediaIsGif = isAnimated;
+      return true;
+    } catch (err) {
+      console.error('[board-edit] Failed updating board message:', err);
+      return false;
+    }
+  }
+
+  /**
+   * Unlocks board controls. In `playing` phase:
+   * - If the board currently displays a finished play-once GIF, swaps cleanly via a fresh
+   *   640x400 static PNG message (+ deletes old GIF message) so Discord NEVER replays it!
+   * - If the board is ALREADY a static PNG, updates components/header in-place instantly!
    */
   private async unlockControlsInPlace(session: ActiveSession): Promise<void> {
-    const { state, boardMessage } = session;
-    if (!boardMessage) return;
+    const { state } = session;
+    if (!session.boardMessage) return;
+
     if (state.phase === 'playing') {
+      if (session.currentMediaIsGif) {
+        const { payload } = this.buildPayloadWithMeta(state, false, true);
+        await this.replaceBoardMessage(session, payload, false);
+        return;
+      }
       const { payload } = this.buildPayloadWithMeta(state, false, true);
-      await boardMessage.edit(payload).catch(() => {});
+      await session.boardMessage
+        .edit({
+          content: payload.content,
+          components: payload.components,
+        })
+        .catch(() => {});
       return;
     }
+
     const voiceChannelName = this.voice.getConnectedChannelName(state.guildId);
     const unlockedComponents = buildBoardComponents(state, {
       lockControls: false,
       voiceChannelName,
     });
-    await boardMessage.edit({ components: unlockedComponents }).catch(() => {});
+    await session.boardMessage.edit({ components: unlockedComponents }).catch(() => {});
   }
 
   /**
@@ -288,25 +349,21 @@ export class GameSessionManager {
     res: ActionResult,
     gifDurationMs: number
   ): Promise<void> {
-    const { state, boardMessage } = session;
+    const { state } = session;
 
     // 1) Wait for the first GIF + TTS to finish completely BEFORE transitioning!
     await this.waitForGifAndVoice(state, gifDurationMs);
 
     // 2) Handle queued two-stage transition (`finish_match`, `round_break`, `reload_rack`)
-    if (res.hasPendingTransition && state.pendingTransition && boardMessage) {
+    if (res.hasPendingTransition && state.pendingTransition && session.boardMessage) {
       const kind = state.pendingTransition.kind;
       const transRes = applyPendingTransition(state);
       if (transRes.ok) {
         if (kind === 'finish_match') {
           this.settleIfFinished(state);
           this.voice.prefetchTts(state.guildId, transRes.ttsNarration, state.matchId, transRes.voiceCue);
-          const { payload } = this.buildPayloadWithMeta(state, false);
-          try {
-            await boardMessage.edit(payload);
-          } catch (err) {
-            console.error('[board-edit] Failed rendering victory transition:', err);
-          }
+          const { payload, media } = this.buildPayloadWithMeta(state, false);
+          await this.replaceBoardMessage(session, payload, media.isAnimated);
           this.triggerSyncedAudio(state, transRes);
           await this.voice.waitUntilQuiet(state.guildId, MAX_AUDIO_LOCK_WAIT_MS);
           this.voice.clearMatchVoices(state.matchId);
@@ -315,12 +372,8 @@ export class GameSessionManager {
 
         if (kind === 'round_break') {
           this.voice.prefetchTts(state.guildId, transRes.ttsNarration, state.matchId, transRes.voiceCue);
-          const { payload } = this.buildPayloadWithMeta(state, false);
-          try {
-            await boardMessage.edit(payload);
-          } catch (err) {
-            console.error('[board-edit] Failed rendering between-rounds intermission:', err);
-          }
+          const { payload, media } = this.buildPayloadWithMeta(state, false);
+          await this.replaceBoardMessage(session, payload, media.isAnimated);
           this.triggerSyncedAudio(state, transRes);
           // Stay calmly on Between-Rounds screen until players click [Sẵn Sàng Hiệp X]!
           return;
@@ -329,12 +382,8 @@ export class GameSessionManager {
         // kind === 'reload_rack'
         this.voice.prefetchTts(state.guildId, transRes.ttsNarration, state.matchId, transRes.voiceCue);
         const { payload, media } = this.buildPayloadWithMeta(state, true);
-        try {
-          await boardMessage.edit(payload);
-        } catch (err) {
-          console.error('[board-edit] Failed rendering reload rack transition:', err);
-          return;
-        }
+        const ok = await this.replaceBoardMessage(session, payload, media.isAnimated);
+        if (!ok) return;
         this.triggerSyncedAudio(state, transRes);
         await this.waitForGifAndVoice(state, media.durationMs);
       }
@@ -468,27 +517,25 @@ export class GameSessionManager {
       enablePenalty,
     });
 
-    const { payload } = this.buildPayloadWithMeta(state, false);
+    const { payload, media } = this.buildPayloadWithMeta(state, false);
     const replyMsg = await interaction.editReply(payload);
     state.messageId = replyMsg.id;
 
     if (guildId && this.voice.isConnected(guildId)) {
-      const rankSpeak = isRanked
-        ? ` Trận đấu Rank cố định ${RANK_STAKE_POINTS} điểm mỗi người.`
-        : '';
-      const lobbyIntro =
-        mode === 'dealer'
-          ? `Bàn Cò Quay solo đã mở!${rankSpeak} ${hostName}, hãy nhập tên và bấm sẵn sàng để đối đầu Chủ Sòng.`
-          : mode === 'multi'
-            ? `Bàn Cò Quay Multiplayer tối đa ${maxPlayers} người đã mở!${rankSpeak} Mọi người bấm nhập tên và sẵn sàng ngay nào!`
-            : `Bàn Cò Quay 1 đấu 1 đã mở!${rankSpeak} Cả hai người hãy nhập tên và bấm sẵn sàng.`;
-      this.voice.speakVietnamese(guildId, lobbyIntro);
+      this.voice.scheduleSyncedAudio(guildId, {
+        delayMs: 0,
+        voiceCue: {
+          clipId: 'lobby_open',
+          fallbackText: 'Phòng chờ Cò Quay Shotgun đã mở! Mọi người nhập tên và bấm sẵn sàng nhé.',
+        },
+      });
     }
 
     const session: ActiveSession = {
       state,
       dealerMemory: createDealerMemory(),
       boardMessage: replyMsg,
+      currentMediaIsGif: media.isAnimated,
       busy: false,
       lastPrivateMsg: new Map(),
     };
@@ -599,12 +646,12 @@ export class GameSessionManager {
       );
     }
 
+    // Play a clean, dedicated voice-connected greeting (NEVER match_start!)
     this.voice.scheduleSyncedAudio(interaction.guildId, {
-      sfx: 'reload',
-      delayMs: 100,
+      delayMs: 80,
       voiceCue: {
-        clipId: 'match_start_1',
-        fallbackText: 'Đã kết nối âm thanh và bình luận viên Cò Quay Shotgun!',
+        clipId: 'voice_connected',
+        fallbackText: 'Đã bật âm thanh và bình luận Cò Quay!',
       },
     });
     if (activeSession?.boardMessage) {
@@ -789,26 +836,20 @@ export class GameSessionManager {
       }
 
       const matchJustStarted = state.phase === 'playing';
-      if (matchJustStarted) {
-        // Pre-warm natural whole-sentence player-name announcements in the background!
-        this.voice.warmMatchVoices(
-          state.matchId,
-          state.guildId,
-          state.players,
-          state.mode === 'multi'
-        );
-      }
+      // Warm natural whole-sentence player-name announcements as soon as a player readies up!
+      this.voice.warmMatchVoices(
+        state.matchId,
+        state.guildId,
+        state.players,
+        state.mode === 'multi'
+      );
 
       this.voice.prefetchTts(state.guildId, res.ttsNarration, state.matchId, res.voiceCue);
 
-      // If match just started -> lock controls while the 27f Reload Shuffle GIF + TTS play!
+      // If match just started -> send fresh Reload Shuffle GIF message & delete lobby message (zero flash!)
       const { payload, media } = this.buildPayloadWithMeta(state, matchJustStarted);
-      if (interaction.isFromMessage()) {
-        await interaction.editReply(payload);
-      } else {
-        if (session.boardMessage) {
-          await session.boardMessage.edit(payload);
-        }
+      await this.replaceBoardMessage(session, payload, media.isAnimated);
+      if (!interaction.isFromMessage()) {
         await interaction.deleteReply().catch(() => {});
       }
 
@@ -895,7 +936,7 @@ export class GameSessionManager {
         );
         this.voice.prefetchTts(state.guildId, res.ttsNarration, state.matchId, res.voiceCue);
         const { payload, media } = this.buildPayloadWithMeta(state, true);
-        await interaction.editReply(payload);
+        await this.replaceBoardMessage(session, payload, media.isAnimated);
         this.triggerSyncedAudio(state, res);
         await this.completeActionLifecycle(session, res, media.durationMs);
       } finally {
@@ -917,7 +958,8 @@ export class GameSessionManager {
           return;
         }
         await interaction.deferUpdate();
-        await interaction.editReply(this.buildPayloadWithMeta(state, false).payload);
+        const { payload, media } = this.buildPayloadWithMeta(state, false);
+        await this.replaceBoardMessage(session, payload, media.isAnimated);
       } finally {
         session.busy = false;
       }
@@ -944,7 +986,7 @@ export class GameSessionManager {
           this.voice.prefetchTts(state.guildId, res.ttsNarration, state.matchId, res.voiceCue);
         }
         const { payload, media } = this.buildPayloadWithMeta(state, startedNextRound);
-        await interaction.editReply(payload);
+        await this.replaceBoardMessage(session, payload, media.isAnimated);
 
         if (startedNextRound) {
           this.triggerSyncedAudio(state, res);
@@ -1030,12 +1072,16 @@ export class GameSessionManager {
         await interaction.deferUpdate();
         session.state = nextState;
         session.dealerMemory = createDealerMemory();
-        await interaction.editReply(this.buildPayloadWithMeta(session.state, false).payload);
+        const rematchRender = this.buildPayloadWithMeta(session.state, false);
+        await this.replaceBoardMessage(session, rematchRender.payload, rematchRender.media.isAnimated);
         if (session.state.guildId && this.voice.isConnected(session.state.guildId)) {
-          this.voice.speakVietnamese(
-            session.state.guildId,
-            'Mở kèo tái đấu! Mọi người bấm nhập tên và sẵn sàng để nạp đạn ván mới.'
-          );
+          this.voice.scheduleSyncedAudio(session.state.guildId, {
+            delayMs: 0,
+            voiceCue: {
+              clipId: 'lobby_open',
+              fallbackText: 'Mở kèo tái đấu! Mọi người bấm nhập tên và sẵn sàng để nạp đạn ván mới.',
+            },
+          });
         }
       } finally {
         session.busy = false;
@@ -1073,7 +1119,8 @@ export class GameSessionManager {
           const tts = `${quitter.name} đã xin thua! ${state.players[winSeat].name} giành chiến thắng chung cuộc.`;
           const voiceCue = { matchSentenceKey: `win:${winSeat}`, fallbackText: tts };
           this.voice.prefetchTts(state.guildId, tts, state.matchId, voiceCue);
-          await interaction.editReply(this.buildPayloadWithMeta(state, false).payload);
+          const finRender = this.buildPayloadWithMeta(state, false);
+          await this.replaceBoardMessage(session, finRender.payload, finRender.media.isAnimated);
           this.triggerSyncedAudio(state, { ttsNarration: tts, voiceCue });
           await this.voice.waitUntilQuiet(state.guildId, MAX_AUDIO_LOCK_WAIT_MS);
           this.voice.clearMatchVoices(state.matchId);
@@ -1091,7 +1138,8 @@ export class GameSessionManager {
             actorSeat: state.currentTurn,
             seq: state.lastVisual.seq + 1,
           };
-          await interaction.editReply(this.buildPayloadWithMeta(state, false).payload);
+          const contRender = this.buildPayloadWithMeta(state, false, true);
+          await this.replaceBoardMessage(session, contRender.payload, false);
         }
       } finally {
         session.busy = false;
@@ -1151,9 +1199,9 @@ export class GameSessionManager {
         // Note: Lethal shots stay in `phase === 'playing'` with `pendingTransition` so the shot GIF ALWAYS plays!
         const shouldLock = state.phase === 'playing';
         const { payload, media } = this.buildPayloadWithMeta(state, shouldLock);
-        await interaction.editReply(payload);
+        await this.replaceBoardMessage(session, payload, media.isAnimated);
 
-        // Fire synced SFX right on muzzle flash frame (~600ms) + zero-lag voice!
+        // Fire synced SFX right on muzzle flash frame (540ms) + zero-lag voice!
         this.triggerSyncedAudio(state, res);
 
         if (shouldLock) {
@@ -1219,7 +1267,7 @@ export class GameSessionManager {
 
         const shouldLock = state.phase === 'playing';
         const { payload, media } = this.buildPayloadWithMeta(state, shouldLock);
-        await interaction.editReply(payload);
+        await this.replaceBoardMessage(session, payload, media.isAnimated);
 
         this.triggerSyncedAudio(state, res);
 
@@ -1297,11 +1345,10 @@ export class GameSessionManager {
       });
       this.voice.scheduleSyncedAudio(state.guildId, {
         matchId: state.matchId,
-        sfx: 'reload',
-        delayMs: 120,
+        delayMs: 80,
         voiceCue: {
-          clipId: 'match_start_1',
-          fallbackText: 'Đã bật tiếng súng đồng bộ và thuyết minh tiếng Việt!',
+          clipId: 'voice_connected',
+          fallbackText: 'Đã bật âm thanh và bình luận Cò Quay!',
         },
       });
     } finally {
@@ -1333,8 +1380,8 @@ export class GameSessionManager {
   }
 
   private async runDealerTurnLoop(session: ActiveSession): Promise<void> {
-    const { state, boardMessage } = session;
-    if (!boardMessage) return;
+    const { state } = session;
+    if (!session.boardMessage) return;
 
     let safetyCounter = 0;
     while (
@@ -1389,12 +1436,8 @@ export class GameSessionManager {
 
       const stillLocked = state.phase === 'playing';
       const { payload, media } = this.buildPayloadWithMeta(state, stillLocked);
-      try {
-        await boardMessage.edit(payload);
-      } catch (err) {
-        console.error('[board-edit] Failed updating dealer turn:', err);
-        break;
-      }
+      const sentOk = await this.replaceBoardMessage(session, payload, media.isAnimated);
+      if (!sentOk) break;
 
       this.triggerSyncedAudio(state, res);
 
@@ -1415,11 +1458,7 @@ export class GameSessionManager {
               transRes.voiceCue
             );
             const finRender = this.buildPayloadWithMeta(state, false);
-            try {
-              await boardMessage.edit(finRender.payload);
-            } catch (err) {
-              console.error('[board-edit] Failed rendering dealer victory:', err);
-            }
+            await this.replaceBoardMessage(session, finRender.payload, finRender.media.isAnimated);
             this.triggerSyncedAudio(state, transRes);
             await this.voice.waitUntilQuiet(state.guildId, MAX_AUDIO_LOCK_WAIT_MS);
             this.voice.clearMatchVoices(state.matchId);
@@ -1434,11 +1473,7 @@ export class GameSessionManager {
               transRes.voiceCue
             );
             const brkRender = this.buildPayloadWithMeta(state, false);
-            try {
-              await boardMessage.edit(brkRender.payload);
-            } catch (err) {
-              console.error('[board-edit] Failed rendering dealer round break:', err);
-            }
+            await this.replaceBoardMessage(session, brkRender.payload, brkRender.media.isAnimated);
             this.triggerSyncedAudio(state, transRes);
             return;
           }
@@ -1451,12 +1486,12 @@ export class GameSessionManager {
             transRes.voiceCue
           );
           const transRender = this.buildPayloadWithMeta(state, true);
-          try {
-            await boardMessage.edit(transRender.payload);
-          } catch (err) {
-            console.error('[board-edit] Failed rendering dealer reload:', err);
-            break;
-          }
+          const reloadOk = await this.replaceBoardMessage(
+            session,
+            transRender.payload,
+            transRender.media.isAnimated
+          );
+          if (!reloadOk) break;
           this.triggerSyncedAudio(state, transRes);
           await this.waitForGifAndVoice(state, transRender.media.durationMs);
         }
