@@ -97,10 +97,22 @@ test('Play-once GIFs (reload, round_clear, fire_live, fire_blank, item_use) vs l
   const lobbyMedia = renderGameBoard(state);
   assertGifPlayback(lobbyMedia, 'lobby', true, 14);
 
-  // Ready -> Reload Shuffle plays ONCE
+  // Ready -> Reload Shuffle plays ONCE (extended 52-frame 16.7fps showcase & shuffle >= 2.8s!)
   setPlayerNameAndReady(state, 'u1', 'Quân Pro', () => 0.4);
   const reloadMedia = renderGameBoard(state);
-  assertGifPlayback(reloadMedia, 'reload_shuffle', false, 24);
+  assertGifPlayback(reloadMedia, 'reload_shuffle', false, 48);
+  assert.ok(reloadMedia.fps >= 16, `reload_shuffle should be >= 16fps, got ${reloadMedia.fps}`);
+  assert.ok(
+    reloadMedia.durationMs >= 2800,
+    `reload_shuffle should be >= 2800ms so players can count shells, got ${reloadMedia.durationMs}`
+  );
+
+  // forceStatic returns an instant pixel-identical static PNG so Discord never replays finished play-once GIFs on click!
+  const staticSnap = renderGameBoard(state, { forceStatic: true });
+  assert.equal(staticSnap.isAnimated, false);
+  assert.equal(staticSnap.width, 640);
+  assert.equal(staticSnap.height, 400);
+  assert.deepEqual(Array.from(staticSnap.buffer.subarray(0, 4)), [0x89, 0x50, 0x4e, 0x47]);
 
   // Fire Live (lethal!) plays ONCE BEFORE round break!
   state.currentTurn = 0;
@@ -110,7 +122,8 @@ test('Play-once GIFs (reload, round_clear, fire_live, fire_blank, item_use) vs l
   assert.equal(shotLive.hasPendingTransition, true);
   assert.equal(state.pendingTransition?.kind, 'round_break');
   const fireLiveMedia = renderGameBoard(state);
-  assertGifPlayback(fireLiveMedia, 'fire_live', false, 20);
+  assertGifPlayback(fireLiveMedia, 'fire_live', false, 22);
+  assert.ok(fireLiveMedia.fps >= 16, `fire_live should be >= 16fps, got ${fireLiveMedia.fps}`);
 
   // Between-Rounds Ready-Up Intermission LOOPS calmly while waiting!
   applyPendingTransition(state, () => 0.4);
@@ -118,19 +131,36 @@ test('Play-once GIFs (reload, round_clear, fire_live, fire_blank, item_use) vs l
   const intermissionMedia = renderGameBoard(state);
   assertGifPlayback(intermissionMedia, 'round_intermission', true, 12);
 
-  // Human clicks Ready -> Round Clear + Reload Cutscene plays ONCE (35 frames!)
+  // Human clicks Ready -> Round Clear + Extended Reload Cutscene plays ONCE!
   setPlayerReadyForNextRound(state, 'u1', () => 0.4);
   const roundClearMedia = renderGameBoard(state);
-  assertGifPlayback(roundClearMedia, 'round_clear', false, 30);
+  assertGifPlayback(roundClearMedia, 'round_clear', false, 56);
 
   // Fire Blank plays ONCE
   state.currentTurn = 0;
   state.chamber = ['blank', 'live'];
   shootShotgun(state, 'u1', 'opponent', () => 0.4);
   const fireBlankMedia = renderGameBoard(state);
-  assertGifPlayback(fireBlankMedia, 'fire_blank', false, 16);
+  assertGifPlayback(fireBlankMedia, 'fire_blank', false, 18);
 
-  // Item Use plays ONCE
+  // Dedicated Adrenaline Steal GIF (electric tether rip + instant activation) plays ONCE at >= 16 FPS!
+  state.currentTurn = 0;
+  state.players[0].items = ['adrenaline'];
+  state.players[1].items = ['handsaw'];
+  useItem(state, 'u1', 'adrenaline', {
+    stealItemId: 'handsaw',
+    stealFromSeat: 1,
+    rng: () => 0.4,
+  });
+  assert.equal(state.lastVisual.kind, 'adrenaline_steal');
+  const adrenalineMedia = renderGameBoard(state);
+  assertGifPlayback(adrenalineMedia, 'adrenaline_steal', false, 24);
+  assert.ok(
+    adrenalineMedia.fps >= 16,
+    `adrenaline_steal should be >= 16fps, got ${adrenalineMedia.fps}`
+  );
+
+  // Standard Item Use plays ONCE
   state.currentTurn = 0;
   state.chamber = ['blank'];
   state.players[0].items = ['burner_phone'];
@@ -152,7 +182,7 @@ test('Play-once GIFs (reload, round_clear, fire_live, fire_blank, item_use) vs l
 
 test('Enlarged direct-attachment board (embeds: []), 4P Multi, Rank Profile Card, Leaderboard Card, and Autoplay GIF reminder', () => {
   const formatted = formatNewestFirstFeed(['Sự kiện 1', 'Sự kiện 2', 'Sự kiện 3']);
-  assert.equal(formatted.split('\n')[0], '**▸ Sự kiện 3**');
+  assert.equal(formatted.split('\n')[0], '> **▸ Sự kiện 3**');
 
   const modal = buildReadyNameModal('pay1', 'Hùng');
   assert.equal(modal.toJSON().custom_id, 'br:ready_modal:pay1');
@@ -197,7 +227,7 @@ test('Enlarged direct-attachment board (embeds: []), 4P Multi, Rank Profile Card
     'Lobby must remind players to enable Autoplay GIF in Discord Accessibility settings'
   );
 
-  // Fill all 4 seats & verify 4-player combat payload
+  // Fill all 4 seats & verify streamlined 4-player combat payload (clean header without redundant HP/item wall)
   setPlayerNameAndReady(multi, 'u1', 'An', () => 0.4);
   setPlayerNameAndReady(multi, 'u2', 'Bình', () => 0.4);
   setPlayerNameAndReady(multi, 'u3', 'Châu', () => 0.4);
@@ -206,7 +236,13 @@ test('Enlarged direct-attachment board (embeds: []), 4P Multi, Rank Profile Card
 
   const multiPayload = buildSingleBoardPayload(multi);
   assert.equal(multiPayload.embeds.length, 0);
-  assert.ok(multiPayload.content.includes('An') && multiPayload.content.includes('Dũng'));
+  const headerLines = multiPayload.content.split('\n');
+  assert.ok(
+    headerLines.length <= 4,
+    `Streamlined combat header should be <= 4 lines, got ${headerLines.length}`
+  );
+  const expectedTurnName = multi.players[multi.currentTurn].name.toUpperCase();
+  assert.ok(multiPayload.content.includes(`LƯỢT ${expectedTurnName}`));
 
   // Leaderboard pixel art PNG card (640x400)
   const sampleEntry = {
@@ -264,17 +300,18 @@ test('Enlarged direct-attachment board (embeds: []), 4P Multi, Rank Profile Card
   assert.deepEqual(intelPayload.attachments, []);
 });
 
-test('Hidden health server returns 200 OK plain text on GET /health and 404 on /', async () => {
+test('Hidden health server returns 200 OK plain text on GET/HEAD / and /health, and 404 on unknown routes', async () => {
   const server = createHealthServer();
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   assert.ok(address && typeof address === 'object');
   const port = address.port;
 
-  const fetchLocal = (pathStr: string) =>
+  const fetchLocal = (pathStr: string, method: 'GET' | 'HEAD' = 'GET') =>
     new Promise<{ status: number; body: string; contentType: string }>((resolve, reject) => {
-      http
-        .get(`http://127.0.0.1:${port}${pathStr}`, (res) => {
+      const req = http.request(
+        { hostname: '127.0.0.1', port, path: pathStr, method },
+        (res) => {
           let body = '';
           res.on('data', (chunk) => (body += chunk));
           res.on('end', () =>
@@ -284,18 +321,28 @@ test('Hidden health server returns 200 OK plain text on GET /health and 404 on /
               contentType: String(res.headers['content-type'] ?? ''),
             })
           );
-        })
-        .on('error', reject);
+        }
+      );
+      req.on('error', reject);
+      req.end();
     });
 
   try {
-    const okRes = await fetchLocal('/health');
-    assert.equal(okRes.status, 200);
-    assert.equal(okRes.body, 'OK');
-    assert.ok(okRes.contentType.includes('text/plain'));
+    const okHealth = await fetchLocal('/health', 'GET');
+    assert.equal(okHealth.status, 200);
+    assert.equal(okHealth.body, 'OK');
+    assert.ok(okHealth.contentType.includes('text/plain'));
 
-    const rootRes = await fetchLocal('/');
-    assert.equal(rootRes.status, 404);
+    const okRoot = await fetchLocal('/', 'GET');
+    assert.equal(okRoot.status, 200);
+    assert.equal(okRoot.body, 'OK');
+
+    const headRoot = await fetchLocal('/', 'HEAD');
+    assert.equal(headRoot.status, 200);
+    assert.equal(headRoot.body, '');
+
+    const notFound = await fetchLocal('/unknown', 'GET');
+    assert.equal(notFound.status, 404);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

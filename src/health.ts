@@ -1,24 +1,27 @@
 import http, { type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
 /**
- * Minimal hidden HTTP keep-alive server for Render.com Free Tier.
- * Strictly exposes ONLY `GET /health` returning `200 OK` plain text.
+ * Minimal hidden HTTP keep-alive server for Render.com Free Tier & UptimeRobot.
+ * Returns `200 OK` plain text on `GET`/`HEAD` for `/` and `/health`.
  * No HTML, no web dashboard, no static assets.
  */
 export function createHealthServer(): Server {
   return http.createServer((req: IncomingMessage, res: ServerResponse) => {
     const urlPath = (req.url ?? '').split('?')[0];
-    if (req.method === 'GET' && urlPath === '/health') {
+    const isPingMethod = req.method === 'GET' || req.method === 'HEAD';
+    const isPingPath = urlPath === '/health' || urlPath === '/';
+
+    if (isPingMethod && isPingPath) {
       res.writeHead(200, {
         'Content-Type': 'text/plain; charset=utf-8',
         'Cache-Control': 'no-store',
       });
-      res.end('OK');
+      res.end(req.method === 'HEAD' ? undefined : 'OK');
       return;
     }
 
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Not Found');
+    res.end(req.method === 'HEAD' ? undefined : 'Not Found');
   });
 }
 

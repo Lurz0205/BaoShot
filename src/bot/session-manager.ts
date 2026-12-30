@@ -69,8 +69,8 @@ interface ActiveSession {
 }
 
 const SESSION_IDLE_TTL_MS = 20 * 60 * 1000;
-const GIF_BUFFER_MS = 400;
-const MAX_AUDIO_LOCK_WAIT_MS = 5200;
+const GIF_BUFFER_MS = 250;
+const MAX_AUDIO_LOCK_WAIT_MS = 4500;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -167,9 +167,14 @@ export class GameSessionManager {
     return { rankTierId: tier.id, rankPoints: pts };
   }
 
-  private buildPayloadWithMeta(state: GameState, lockControls = false) {
+  private buildPayloadWithMeta(
+    state: GameState,
+    lockControls = false,
+    forceStatic = false
+  ) {
     return buildBoardPayloadWithMeta(state, {
       lockControls,
+      forceStatic,
       voiceChannelName: this.voice.getConnectedChannelName(state.guildId),
     });
   }
@@ -249,12 +254,18 @@ export class GameSessionManager {
   }
 
   /**
-   * Unlocks board controls WITHOUT touching the attachment/image so play-once GIFs
-   * stay frozen cleanly on their settled final frame and never restart!
+   * Unlocks board controls. In `playing` phase, swaps the finished play-once GIF cleanly to a
+   * crisp static 640x400 PNG snapshot of the settled board so Discord NEVER replays the previous
+   * turn's GIF when a player clicks Shoot, Use Item, or any utility button!
    */
   private async unlockControlsInPlace(session: ActiveSession): Promise<void> {
     const { state, boardMessage } = session;
     if (!boardMessage) return;
+    if (state.phase === 'playing') {
+      const { payload } = this.buildPayloadWithMeta(state, false, true);
+      await boardMessage.edit(payload).catch(() => {});
+      return;
+    }
     const voiceChannelName = this.voice.getConnectedChannelName(state.guildId);
     const unlockedComponents = buildBoardComponents(state, {
       lockControls: false,
@@ -1332,7 +1343,7 @@ export class GameSessionManager {
       safetyCounter < 12
     ) {
       safetyCounter++;
-      await sleep(750);
+      await sleep(450);
 
       if (state.phase !== 'playing' || !state.players[state.currentTurn]?.isBot) {
         break;

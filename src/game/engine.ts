@@ -1040,21 +1040,29 @@ export function shootShotgun(
   const post = checkPostActionOutcome(state, targetSeat, rng);
   const queuedTransition = ((s: GameState) => s.pendingTransition)(state);
 
-  // Pick a crisp 0ms pre-baked clip for the shot impact (never splices a robotic name clip!)
+  // Pick BOTH a natural pre-warmed player-name sentence AND a 0ms generic fallback clip!
   let shotClipId: string;
+  let namedKey: string;
   if (shell === 'live') {
     if (isSelf) {
       shotClipId = pickRandom(['live_self_1', 'live_self_2'], rng);
+      namedKey = `self_live:${actorSeat}`;
     } else if (wasSawed) {
       shotClipId = pickRandom(['live_x2_1', 'live_x2_2', 'live_x2_3'], rng);
+      namedKey = `x2:${targetSeat}`;
     } else {
       shotClipId = pickRandom(['live_hit_1', 'live_hit_2', 'live_hit_3', 'live_hit_4'], rng);
+      namedKey = `hit:${targetSeat}`;
     }
   } else {
     shotClipId = pickRandom(['blank_1', 'blank_2', 'blank_3', 'blank_4'], rng);
+    namedKey = `blank_act:${actorSeat}`;
   }
 
-  let voiceCue = { clipId: shotClipId } as { clipId?: string; matchSentenceKey?: string; fallbackText?: string };
+  let voiceCue = {
+    matchSentenceKey: namedKey,
+    clipId: shotClipId,
+  } as { clipId?: string; matchSentenceKey?: string; fallbackText?: string };
 
   if (post.eventType === 'finish_match') {
     // Shot GIF plays first with impact clip; Victory voice plays when finish_match transition triggers!
@@ -1078,9 +1086,11 @@ export function shootShotgun(
     if (queuedTransition) {
       queuedTransition.nextStarterSeat = state.currentTurn;
     } else if (turnRes.cuffedVictimName) {
-      voiceCue = {
-        clipId: pickRandom(['cuffed_skip_1', 'cuffed_skip_2'], rng),
-      };
+      if (shell === 'blank') {
+        voiceCue = {
+          clipId: pickRandom(['cuffed_skip_1', 'cuffed_skip_2'], rng),
+        };
+      }
       ttsNarration = `${ttsNarration} ${pickTts(
         'cuffedSkip',
         {
@@ -1111,8 +1121,8 @@ export function shootShotgun(
     triggerDealerTurn,
     hasPendingTransition,
     soundEffect: shell === 'live' ? 'live_shot' : 'blank_shot',
-    // Synced precisely with the 13.3fps GIF aim phase (~600ms) so sound hits on muzzle blast / click!
-    soundDelayMs: 600,
+    // Synced precisely with the 16.7fps GIF aim phase (9 frames * 60ms = 540ms) so sound hits right on muzzle blast / click!
+    soundDelayMs: 540,
     voiceCue,
     ttsNarration,
   };
@@ -1433,6 +1443,18 @@ export function useItem(
         rng,
       });
       if (stolenRes.ok) {
+        // Override visual with dedicated Adrenaline Steal GIF flying the item from victim -> actor!
+        state.lastVisual = {
+          kind: 'adrenaline_steal',
+          actorSeat,
+          targetSeat: victimPlayer.seat,
+          itemUsed: targetId,
+          stolenItem: targetId,
+          stolenFromSeat: victimPlayer.seat,
+          ejectedShell: state.lastVisual.ejectedShell,
+          healDelta: state.lastVisual.healDelta,
+          seq: state.lastVisual.seq + 1,
+        };
         const prefixTts = pickTts(
           'itemAdrenaline',
           {
@@ -1445,6 +1467,10 @@ export function useItem(
         stolenRes.ttsNarration = stolenRes.ttsNarration
           ? `${prefixTts} ${stolenRes.ttsNarration}`
           : prefixTts;
+        stolenRes.voiceCue = {
+          matchSentenceKey: `steal:${actorSeat}`,
+          clipId: 'item_adrenaline',
+        };
       }
       return stolenRes;
     }
@@ -1474,6 +1500,11 @@ export function useItem(
         : 'item_expired_meds_heal'
       : `item_${itemId}`;
 
+  const itemVoiceCue =
+    itemId === 'handcuffs'
+      ? { matchSentenceKey: `cuff:${opponent.seat}`, clipId: itemClipId }
+      : { clipId: itemClipId };
+
   state.updatedAt = Date.now();
   const hasPendingTransition = Boolean(queuedItemTransition);
   const triggerDealerTurn =
@@ -1489,7 +1520,7 @@ export function useItem(
     hasPendingTransition,
     soundEffect,
     soundDelayMs,
-    voiceCue: { clipId: itemClipId },
+    voiceCue: itemVoiceCue,
     ttsNarration,
   };
 }

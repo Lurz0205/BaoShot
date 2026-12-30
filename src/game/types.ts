@@ -150,6 +150,7 @@ export type BoardAnimationKind =
   | 'fire_live'
   | 'fire_blank'
   | 'item_use'
+  | 'adrenaline_steal'
   | 'round_break'
   | 'round_clear'
   | 'victory';
@@ -172,6 +173,8 @@ export interface LastActionVisual {
   shellResult?: ShellType;
   damageDealt?: number;
   itemUsed?: ItemId;
+  stolenItem?: ItemId;
+  stolenFromSeat?: PlayerSeat;
   sawed?: boolean;
   ejectedShell?: ShellType;
   healDelta?: number;

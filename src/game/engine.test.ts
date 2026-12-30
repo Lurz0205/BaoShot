@@ -242,7 +242,8 @@ test('Shooting BLANK or LIVE always swaps turn (unless cuffed) and Beer last-she
   const r1 = shootShotgun(state, 'u1', 'self', rng);
   assert.equal(r1.ok, true);
   assert.equal(state.currentTurn, 1, 'Blank self-shot MUST swap turn');
-  assert.equal(r1.soundDelayMs, 600);
+  assert.equal(r1.soundDelayMs, 540);
+  assert.equal(r1.voiceCue?.matchSentenceKey, 'blank_act:0');
 
   // Beer ejecting last shell queues reload cutscene
   state.currentTurn = 0;
@@ -254,21 +255,38 @@ test('Shooting BLANK or LIVE always swaps turn (unless cuffed) and Beer last-she
   assert.equal(state.pendingTransition?.kind, 'reload_rack');
 });
 
-test('Handcuffs skip opponent turn once and Handsaw doubles damage', () => {
+test('Handcuffs skip opponent turn once, Handsaw doubles damage with named TTS cues, and Adrenaline triggers steal animation', () => {
   const rng = makeRng([0.5]);
   const { state } = startSoloMatch(rng);
   state.currentTurn = 0;
-  state.players[0].items = ['handcuffs', 'handsaw'];
+  state.players[0].items = ['handcuffs', 'handsaw', 'adrenaline'];
+  state.players[1].items = ['cigarettes'];
   state.players[1].hp = 4;
   state.players[1].maxHp = 4;
   state.chamber = ['live', 'blank', 'blank'];
 
-  useItem(state, 'u1', 'handcuffs', { rng });
+  const cuffRes = useItem(state, 'u1', 'handcuffs', { rng });
+  assert.equal(cuffRes.voiceCue?.matchSentenceKey, 'cuff:1');
   useItem(state, 'u1', 'handsaw', { rng });
-  shootShotgun(state, 'u1', 'opponent', rng);
+  const x2Shot = shootShotgun(state, 'u1', 'opponent', rng);
+  assert.equal(x2Shot.voiceCue?.matchSentenceKey, 'x2:1');
   assert.equal(state.players[1].hp, 2);
   assert.equal(state.currentTurn, 0, 'Cuffed opponent skipped');
   assert.equal(state.players[1].cuffed, false);
+
+  // Adrenaline steals opponent item and sets dedicated adrenaline_steal visual + named steal TTS cue
+  state.players[0].hp = 2;
+  const stealRes = useItem(state, 'u1', 'adrenaline', {
+    stealItemId: 'cigarettes',
+    stealFromSeat: 1,
+    rng,
+  });
+  assert.equal(stealRes.ok, true);
+  assert.equal(state.players[0].hp, 3, 'Stolen cigarette heals actor immediately');
+  assert.equal(state.lastVisual.kind, 'adrenaline_steal');
+  assert.equal(state.lastVisual.stolenItem, 'cigarettes');
+  assert.equal(state.lastVisual.stolenFromSeat, 1);
+  assert.equal(stealRes.voiceCue?.matchSentenceKey, 'steal:0');
 });
 
 test('8-Tier Rank Ladder & EconomyStore settle fixed ±2 RP per player with floor 0 and promotions', () => {

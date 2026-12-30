@@ -269,9 +269,10 @@ export class VoiceSfxManager {
   }
 
   /**
-   * Background-warms a tiny set of COMPLETE, natural Vietnamese sentences with player names
-   * once players have entered their names and started the match (e.g. round winner, match victory,
-   * multi elimination). Deleted automatically via `clearMatchVoices(matchId)` when match ends!
+   * Background-warms a curated set of COMPLETE, natural Vietnamese sentences containing each player's
+   * real chosen name (hit, x2, self-shot, blank, handcuff, adrenaline steal, round win, match victory).
+   * Synthesized as whole fluent sentences (NEVER spliced!), ready within ~1.5-2s during the opening
+   * reload shuffle, and deleted automatically via `clearMatchVoices(matchId)` when the match ends!
    */
   warmMatchVoices(
     matchId: string,
@@ -288,16 +289,50 @@ export class VoiceSfxManager {
     const active = players.filter((p) => Boolean(p.id));
     const jobs: Array<{ key: string; sentence: string }> = [];
 
+    // Priority 1: Most frequent immediate combat events (ready BEFORE first shot!)
     for (const p of active) {
       const cleanName = p.name.replace(/[^\p{L}\p{N}\s]/gu, '').trim() || 'người chơi';
-      jobs.push({
-        key: `win:${p.seat}`,
-        sentence: `Chúc mừng ${cleanName} đã giành chiến thắng chung cuộc!`,
-      });
-      jobs.push({
-        key: `roundwin:${p.seat}`,
-        sentence: `${cleanName} đã hạ gục đối thủ giành chiến thắng hiệp này!`,
-      });
+      jobs.push(
+        {
+          key: `hit:${p.seat}`,
+          sentence: `Đùng! ${cleanName} dính đạn đỏ, mất một tim!`,
+        },
+        {
+          key: `blank_act:${p.seat}`,
+          sentence: `Tạch! ${cleanName} bóp cò trúng đạn xanh, đổi lượt!`,
+        },
+        {
+          key: `x2:${p.seat}`,
+          sentence: `Bùm! Cưa nòng nhân hai, ${cleanName} bay thẳng hai tim!`,
+        },
+        {
+          key: `self_live:${p.seat}`,
+          sentence: `Trời ơi! ${cleanName} tự bắn trúng đạn đỏ rồi!`,
+        }
+      );
+    }
+
+    // Priority 2: Key tactical items, round wins & match victory
+    for (const p of active) {
+      const cleanName = p.name.replace(/[^\p{L}\p{N}\s]/gu, '').trim() || 'người chơi';
+      jobs.push(
+        {
+          key: `cuff:${p.seat}`,
+          sentence: `${cleanName} bị khóa còng tay, mất lượt kế tiếp!`,
+        },
+        {
+          key: `steal:${p.seat}`,
+          sentence: `Quá gắt! ${cleanName} tiêm Adrenaline cướp đồ xài ngay!`,
+        },
+        {
+          key: `roundwin:${p.seat}`,
+          sentence: `Hết hiệp! ${cleanName} giành chiến thắng hiệp này!`,
+        },
+        {
+          key: `win:${p.seat}`,
+          sentence: `Chúc mừng ${cleanName} đã giành chiến thắng chung cuộc!`,
+        }
+      );
       if (isMulti) {
         jobs.push({
           key: `elim:${p.seat}`,
@@ -306,18 +341,21 @@ export class VoiceSfxManager {
       }
     }
 
-    // Synthesize sequentially with polite spacing so CPU & Google TTS stay super smooth
+    // Run 2 lightweight concurrent workers so combat clips warm up during the opening shuffle (~1.5-2s)
     void (async () => {
-      for (const job of jobs) {
-        // Stop warming if match was already closed/cleared
-        if (!this.matchVoiceBanks.has(matchId)) return;
-        if (!this.guilds.has(guildId)) return;
-        const ogg = await this.getOrSynthesizeTtsOgg(job.sentence);
-        if (ogg && this.matchVoiceBanks.has(matchId)) {
-          bank.set(job.key, ogg);
+      let cursor = 0;
+      const runWorker = async () => {
+        while (cursor < jobs.length) {
+          if (!this.matchVoiceBanks.has(matchId) || !this.guilds.has(guildId)) return;
+          const job = jobs[cursor++];
+          const ogg = await this.getOrSynthesizeTtsOgg(job.sentence);
+          if (ogg && this.matchVoiceBanks.has(matchId)) {
+            bank.set(job.key, ogg);
+          }
+          await new Promise((r) => setTimeout(r, 60));
         }
-        await new Promise((r) => setTimeout(r, 180));
-      }
+      };
+      await Promise.all([runWorker(), runWorker()]);
     })();
   }
 
