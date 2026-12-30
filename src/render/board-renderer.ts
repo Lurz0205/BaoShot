@@ -55,8 +55,10 @@ export interface RenderedBoardMedia {
   fps: number;
   /** Total playback duration of one cycle in ms (used to lock controls until animation finishes) */
   durationMs: number;
-  /** Exact frame-accurate timestamp (ms from frame 0) where primary SFX hits (muzzle flash, shell eject, shotgun rack) */
+  /** Exact frame-accurate timestamp (ms from frame 0) where primary SFX hits (muzzle flash, item activation, injection) */
   sfxSyncOffsetMs?: number;
+  /** Optional secondary SFX frame timestamp (e.g. shell_drop on reload tray, stolen item activation on Adrenaline) */
+  secondarySfxOffsetMs?: number;
 }
 
 function sumFrameDuration(frames: GifFrameInput[]): number {
@@ -500,6 +502,38 @@ function drawCenterAmmoStrip(
       surface.fillRect(sx, boxY + 20, 10, 2, [12, 14, 18, 220]);
     }
   }
+}
+
+/**
+ * Builds a lightweight pre-shot snapshot of GameState for Phase 1 aiming frames (Frames 0..35)
+ * so the GIF NEVER spoils a fatal hit (skull/0 HP/BỊ LOẠI), damage, turn swap, or shell color before Frame 36!
+ */
+function buildPreShotState(
+  state: GameState,
+  targetSeat: PlayerSeat,
+  restoredDamage: number
+): GameState {
+  const vis = state.lastVisual;
+  const restoredPlayers = state.players.map((p) => {
+    if (p.seat !== targetSeat || restoredDamage <= 0) return p;
+    const preHp = Math.min(p.maxHp, p.hp + restoredDamage);
+    const preWiresCut = preHp > 2 ? false : p.wiresCut;
+    return { ...p, hp: preHp, wiresCut: preWiresCut };
+  });
+
+  const lastSpent =
+    state.spentShells.length > 0
+      ? state.spentShells[state.spentShells.length - 1]
+      : undefined;
+
+  return {
+    ...state,
+    currentTurn: vis.actorSeat,
+    barrelSawed: vis.sawed ? true : state.barrelSawed,
+    players: restoredPlayers,
+    chamber: lastSpent ? [lastSpent, ...state.chamber] : state.chamber,
+    spentShells: lastSpent ? state.spentShells.slice(0, -1) : state.spentShells,
+  };
 }
 
 function buildBaseCombatFrame(
@@ -1038,16 +1072,18 @@ function appendItemDealFrames(
  * - Stage 1 (3.80s): Slow warm-up + one-by-one Red/Blue shell drop + generous counting hold (ZERO numbers!)
  * - Stage 2 (1.70s): Extended orbital shuffle + neon laser flipping shells to '?' (ZERO numbers!)
  * - Stage 3 (1.00s): Heavy pump-action shotgun rack & ready settle!
- * Returns exact `rackStartMs` (frame-accurate timestamp for `reload.ogg` SFX sync).
+ * Returns exact `rackStartMs` (reload.ogg) and `trayDropMs` (shell_drop.ogg).
  */
 function appendShellShuffleFrames(
   frames: GifFrameInput[],
   sprites: SpriteLibrary,
   state: GameState,
   headerTitle = 'NẠP BĂNG ĐẠN MỚI'
-): number {
+): { rackStartMs: number; trayDropMs: number } {
   // Stage 0: Show every newly dealt item clearly to ALL players!
   appendItemDealFrames(frames, sprites, state);
+
+  const stage1OffsetMs = sumFrameDuration(frames);
 
   const totalShells = Math.max(2, state.rackLiveTotal + state.rackBlankTotal);
   const liveCount = state.rackLiveTotal;
@@ -1073,6 +1109,7 @@ function appendShellShuffleFrames(
   stage1Base.fillRect(0, 20, NATIVE_W, 158, [4, 6, 10, 140]);
 
   const warmUpFrames = 18; // 0.90s extra buffer for slow connections BEFORE shells drop!
+  const trayDropMs = stage1OffsetMs + warmUpFrames * FRAME_MS_ACTION;
   const dropSpanFrames = 28; // 1.40s staggered one-by-one drop
   const holdFrames = 30; // 1.50s crystal-clear counting window
   const stage1Total = warmUpFrames + dropSpanFrames + holdFrames; // 76 frames = 3.80s
@@ -1248,7 +1285,7 @@ function appendShellShuffleFrames(
     });
   }
 
-  return rackStartMs;
+  return { rackStartMs, trayDropMs };
 }
 
 /**
@@ -1256,7 +1293,12 @@ function appendShellShuffleFrames(
  */
 function renderReloadGif(sprites: SpriteLibrary, state: GameState): RenderedBoardMedia {
   const frames: GifFrameInput[] = [];
-  const rackStartMs = appendShellShuffleFrames(frames, sprites, state, 'NẠP BĂNG ĐẠN MỚI');
+  const { rackStartMs, trayDropMs } = appendShellShuffleFrames(
+    frames,
+    sprites,
+    state,
+    'NẠP BĂNG ĐẠN MỚI'
+  );
 
   return {
     buffer: encodeAnimatedGif(frames, GIF_PLAY_ONCE, OUTPUT_SCALE),
@@ -1269,6 +1311,7 @@ function renderReloadGif(sprites: SpriteLibrary, state: GameState): RenderedBoar
     fps: Math.round(1000 / FRAME_MS_ACTION),
     durationMs: sumFrameDuration(frames),
     sfxSyncOffsetMs: rackStartMs,
+    secondarySfxOffsetMs: trayDropMs,
   };
 }
 
@@ -1319,7 +1362,7 @@ function renderRoundClearGif(sprites: SpriteLibrary, state: GameState): Rendered
   }
 
   // Followed immediately by Public Item Deal + Hardcore Shell Reload & Shuffle!
-  const rackStartMs = appendShellShuffleFrames(
+  const { rackStartMs, trayDropMs } = appendShellShuffleFrames(
     frames,
     sprites,
     state,
@@ -1337,6 +1380,7 @@ function renderRoundClearGif(sprites: SpriteLibrary, state: GameState): Rendered
     fps: Math.round(1000 / FRAME_MS_ACTION),
     durationMs: sumFrameDuration(frames),
     sfxSyncOffsetMs: rackStartMs,
+    secondarySfxOffsetMs: trayDropMs,
   };
 }
 
@@ -1372,21 +1416,31 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
   const victimCy = anchor.cy;
 
   const frames: GifFrameInput[] = [];
+  const preShotState = buildPreShotState(state, targetSeat, dmg);
+  const shooterName = shortTickerName(state.players[vis.actorSeat]?.name ?? '', 74);
+  const targetName = shortTickerName(state.players[targetSeat]?.name ?? '', 74);
+  const aimTicker =
+    vis.actorSeat === targetSeat
+      ? `${shooterName} ĐANG TỰ CHĨA SÚNG VÀO MÌNH...`
+      : `${shooterName} ĐANG NHẮM BẮN ${targetName}...`;
 
   // Phase 1: Frames 0..35 (36 frames * 50ms = 1800ms EXACT SFX SYNC!)
+  // Uses preShotState so portrait NEVER shows skull, HP stays pre-shot, turn stays shooter, and shell color stays hidden!
   for (let f = 0; f < 36; f++) {
     const glideProgress = Math.min(1, f / 18);
     const glide = Math.round(glideProgress * 10) * dir;
     const tremorY = f >= 24 ? (f % 2 === 0 ? -1 : 1) : f >= 16 && f % 4 === 0 ? 1 : 0;
     const banner = f < 16 ? 'ĐANG NHẮM...' : f < 28 ? 'CHUẨN BỊ BẮN...' : 'BÓP CÒ!';
     const bannerColor = f < 24 ? COL_AMBER : COL_DANGER_RED;
-    const s = buildBaseCombatFrame(sprites, state, {
+    const s = buildBaseCombatFrame(sprites, preShotState, {
       aimSeat: vis.actorSeat,
       gunSpriteKey: aimGun,
       gunOffsetX: glide,
       gunOffsetY: tremorY,
       bannerText: banner,
       bannerColor,
+      tickerText: aimTicker,
+      tickerAccent: bannerColor,
     });
     if (f >= 10 && sprites.vfx_scan_reticle) {
       const lockT = Math.min(1, (f - 10) / 18);
@@ -1535,21 +1589,31 @@ function renderFireBlankGif(sprites: SpriteLibrary, state: GameState): RenderedB
   const victimCy = anchor.cy;
 
   const frames: GifFrameInput[] = [];
+  const preShotState = buildPreShotState(state, targetSeat, 0);
+  const shooterName = shortTickerName(state.players[vis.actorSeat]?.name ?? '', 74);
+  const targetName = shortTickerName(state.players[targetSeat]?.name ?? '', 74);
+  const aimTicker =
+    vis.actorSeat === targetSeat
+      ? `${shooterName} ĐANG TỰ CHĨA SÚNG VÀO MÌNH...`
+      : `${shooterName} ĐANG NHẮM BẮN ${targetName}...`;
 
   // Phase 1: Frames 0..35 (36 frames * 50ms = 1800ms IDENTICAL suspense aim -> EXACT SFX SYNC!)
+  // Uses preShotState so blank vs live shots are 100% indistinguishable until Frame 36!
   for (let f = 0; f < 36; f++) {
     const glideProgress = Math.min(1, f / 18);
     const glide = Math.round(glideProgress * 10) * dir;
     const tremorY = f >= 24 ? (f % 2 === 0 ? -1 : 1) : f >= 16 && f % 4 === 0 ? 1 : 0;
     const aimBanner = f < 16 ? 'ĐANG NHẮM...' : f < 28 ? 'CHUẨN BỊ BẮN...' : 'BÓP CÒ!';
     const aimColor = f < 24 ? COL_AMBER : COL_DANGER_RED;
-    const s = buildBaseCombatFrame(sprites, state, {
+    const s = buildBaseCombatFrame(sprites, preShotState, {
       aimSeat: vis.actorSeat,
       gunSpriteKey: aimGun,
       gunOffsetX: glide,
       gunOffsetY: tremorY,
       bannerText: aimBanner,
       bannerColor: aimColor,
+      tickerText: aimTicker,
+      tickerAccent: aimColor,
     });
     if (f >= 10 && sprites.vfx_scan_reticle) {
       const lockT = Math.min(1, (f - 10) / 18);
@@ -1917,7 +1981,8 @@ function renderAdrenalineStealGif(sprites: SpriteLibrary, state: GameState): Ren
     frameCount: frames.length,
     fps: Math.round(1000 / FRAME_MS_ACTION),
     durationMs: sumFrameDuration(frames),
-    sfxSyncOffsetMs: 58 * FRAME_MS_ACTION,
+    sfxSyncOffsetMs: 12 * FRAME_MS_ACTION,
+    secondarySfxOffsetMs: 58 * FRAME_MS_ACTION,
   };
 }
 

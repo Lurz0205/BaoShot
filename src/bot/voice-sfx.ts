@@ -18,15 +18,19 @@ import {
   type VoiceConnection,
 } from '@discordjs/voice';
 import type { VoiceBasedChannel } from 'discord.js';
-import type { VoiceNarrationCue } from '../game/types';
+import type { SoundEffectKind, VoiceNarrationCue } from '../game/types';
 import { fetchEdgeNeuralTtsMp3 } from './edge-tts';
 
-export type SoundEffectKind = 'live_shot' | 'blank_shot' | 'reload';
+export type { SoundEffectKind };
 
 export interface SyncedAudioCue {
   sfx?: SoundEffectKind;
   /** Delay before firing SFX (and voice if voiceDelayMs is not set) */
   delayMs?: number;
+  /** Optional secondary SFX (e.g. shell_drop during reload/beer, or stolen item SFX after Adrenaline injection) */
+  secondarySfx?: SoundEffectKind;
+  /** Delay before firing secondary SFX */
+  secondaryDelayMs?: number;
   /** Optional independent delay for voice narration (e.g. speak on GIF open while reload SFX fires at Stage 3) */
   voiceDelayMs?: number;
   matchId?: string;
@@ -39,6 +43,17 @@ const AUDIO_FILES: Record<SoundEffectKind, string> = {
   live_shot: 'live_shot.ogg',
   blank_shot: 'blank_shot.ogg',
   reload: 'reload.ogg',
+  shell_drop: 'shell_drop.ogg',
+  item_magnifying_glass: 'item_magnifying_glass.ogg',
+  item_handsaw: 'item_handsaw.ogg',
+  item_beer: 'item_beer.ogg',
+  item_cigarettes: 'item_cigarettes.ogg',
+  item_handcuffs: 'item_handcuffs.ogg',
+  item_burner_phone: 'item_burner_phone.ogg',
+  item_inverter: 'item_inverter.ogg',
+  item_adrenaline: 'item_adrenaline.ogg',
+  item_expired_meds: 'item_expired_meds.ogg',
+  item_jammer: 'item_jammer.ogg',
 };
 
 type QueuedAudioItem =
@@ -60,7 +75,7 @@ interface GuildVoiceState {
 const TTS_CACHE_MAX = 24;
 
 /**
- * Normalizes narration text and splits into Google Translate TTS-safe chunks (<= maxLen chars).
+ * Normalizes narration text and splits into TTS-safe chunks (<= maxLen chars).
  */
 export function splitTtsChunks(rawText: string, maxLen = 175): string[] {
   const cleaned = rawText
@@ -191,8 +206,8 @@ function transcodeMp3ToOggOpus(mp3Buffer: Buffer): Promise<Buffer> {
 
 /**
  * Zero-Lag Discord Voice SFX + Natural Vietnamese Voice Bank (Render Free Tier optimized):
- * 1) Pre-loads all 3 SFX + 35 pre-baked Vietnamese 48kHz Ogg/Opus voice clips into RAM (<750KB total)
- *    -> 0ms latency, ZERO network RTT, ZERO ffmpeg CPU spikes during combat!
+ * 1) Pre-loads all 14 SFX + 39 pre-baked Vietnamese 48kHz Ogg/Opus voice clips into RAM (~1.0MB total)
+ *    -> zero latency, ZERO network RTT, ZERO ffmpeg CPU spikes during combat!
  * 2) Per-Match Complete Natural Sentence Pre-Warming (`warmMatchVoices`):
  *    Synthesizes whole fluent Vietnamese sentences containing the players' chosen names
  *    ("Chúc mừng Minh Khôi đã giành chiến thắng chung cuộc!") once per match in the background,
@@ -635,7 +650,7 @@ export class VoiceSfxManager {
 
     if (hasSplitVoiceDelay) {
       // Split timeline (e.g. Reload / Round Clear): narration speaks right when GIF opens,
-      // and reload.ogg fires cleanly on the Stage 3 pump-action shotgun rack frame!
+      // shell_drop.ogg plays when shells hit the tray, and reload.ogg fires on Stage 3 shotgun rack!
       scheduleFn(voiceDelay, () => {
         const liveState = this.guilds.get(guildId);
         if (!liveState) return;
@@ -649,6 +664,19 @@ export class VoiceSfxManager {
         void this.pumpQueue(guildId);
       });
 
+      if (cue.secondarySfx && cue.secondaryDelayMs !== undefined) {
+        const secDelay = Math.max(0, Math.round(cue.secondaryDelayMs));
+        scheduleFn(secDelay, () => {
+          const liveState = this.guilds.get(guildId);
+          if (!liveState || !cue.secondarySfx) return;
+          const secBuf = this.sfxBank.get(cue.secondarySfx);
+          if (secBuf) {
+            liveState.queue.push({ type: 'buffer', ogg: secBuf, label: `sfx:${cue.secondarySfx}` });
+            void this.pumpQueue(guildId);
+          }
+        });
+      }
+
       scheduleFn(sfxDelay, () => {
         const liveState = this.guilds.get(guildId);
         if (!liveState || !cue.sfx) return;
@@ -660,6 +688,8 @@ export class VoiceSfxManager {
       });
       return true;
     }
+
+    const isComboSecondary = Boolean(cue.secondarySfx && cue.secondaryDelayMs !== undefined);
 
     const triggerNow = () => {
       const liveState = this.guilds.get(guildId);
@@ -683,11 +713,29 @@ export class VoiceSfxManager {
         }
       }
 
-      pushVoiceItems(liveState);
+      // If a combo secondary SFX is scheduled (e.g. Beer -> shell_drop, or Adrenaline -> stolen item),
+      // defer voice narration until the secondary SFX fires so the audio tells the story in order!
+      if (!isComboSecondary) {
+        pushVoiceItems(liveState);
+      }
       void this.pumpQueue(guildId);
     };
 
     scheduleFn(sfxDelay, triggerNow);
+
+    if (isComboSecondary && cue.secondarySfx) {
+      const secDelay = Math.max(0, Math.round(cue.secondaryDelayMs ?? 0));
+      scheduleFn(secDelay, () => {
+        const liveState = this.guilds.get(guildId);
+        if (!liveState || !cue.secondarySfx) return;
+        const secBuf = this.sfxBank.get(cue.secondarySfx);
+        if (secBuf) {
+          liveState.queue.push({ type: 'buffer', ogg: secBuf, label: `sfx:${cue.secondarySfx}` });
+        }
+        pushVoiceItems(liveState);
+        void this.pumpQueue(guildId);
+      });
+    }
     return true;
   }
 

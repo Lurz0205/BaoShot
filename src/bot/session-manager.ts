@@ -196,7 +196,15 @@ export class GameSessionManager {
 
   private triggerSyncedAudio(
     state: GameState,
-    res: Pick<ActionResult, 'soundEffect' | 'soundDelayMs' | 'ttsNarration' | 'voiceCue'>,
+    res: Pick<
+      ActionResult,
+      | 'soundEffect'
+      | 'soundDelayMs'
+      | 'secondarySoundEffect'
+      | 'secondarySoundDelayMs'
+      | 'ttsNarration'
+      | 'voiceCue'
+    >,
     media?: RenderedBoardMedia
   ): void {
     if (!state.guildId) return;
@@ -207,12 +215,17 @@ export class GameSessionManager {
 
     if (isReloadCutscene) {
       // Reload & Round Clear GIFs show Item Deal + Shell Tray + Shuffle BEFORE Stage 3 shotgun rack:
-      // speak opening narration right as the GIF appears, and fire reload.ogg right on Stage 3 rack!
+      // 1) speak opening narration right as GIF appears
+      // 2) play shell_drop.ogg when shells start dropping onto the steel tray
+      // 3) play reload.ogg right on Stage 3 shotgun rack!
       const rackOffsetMs = media?.sfxSyncOffsetMs ?? res.soundDelayMs ?? 0;
+      const trayDropMs = media?.secondarySfxOffsetMs ?? res.secondarySoundDelayMs;
       this.voice.scheduleSyncedAudio(state.guildId, {
         matchId: state.matchId,
         sfx: res.soundEffect,
         delayMs: rackOffsetMs + clientLeadMs,
+        secondarySfx: trayDropMs !== undefined ? res.secondarySoundEffect : undefined,
+        secondaryDelayMs: trayDropMs !== undefined ? trayDropMs + clientLeadMs : undefined,
         voiceDelayMs: clientLeadMs + 150,
         tts: res.ttsNarration,
         voiceCue: res.voiceCue,
@@ -224,10 +237,18 @@ export class GameSessionManager {
       ? (media?.sfxSyncOffsetMs ?? res.soundDelayMs ?? 0)
       : (res.soundDelayMs ?? (media?.isAnimated ? 250 : 0));
 
+    const hasSecondary = Boolean(res.secondarySoundEffect);
+    const secondaryOffsetMs = hasSecondary
+      ? (media?.secondarySfxOffsetMs ?? res.secondarySoundDelayMs ?? baseOffsetMs + 800) +
+        clientLeadMs
+      : undefined;
+
     this.voice.scheduleSyncedAudio(state.guildId, {
       matchId: state.matchId,
       sfx: res.soundEffect,
       delayMs: baseOffsetMs + clientLeadMs,
+      secondarySfx: res.secondarySoundEffect,
+      secondaryDelayMs: secondaryOffsetMs,
       tts: res.ttsNarration,
       voiceCue: res.voiceCue,
     });

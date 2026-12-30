@@ -274,6 +274,22 @@ export interface VoiceNarrationCue {
   fallbackText?: string;
 }
 
+export type SoundEffectKind =
+  | 'live_shot'
+  | 'blank_shot'
+  | 'reload'
+  | 'shell_drop'
+  | 'item_magnifying_glass'
+  | 'item_handsaw'
+  | 'item_beer'
+  | 'item_cigarettes'
+  | 'item_handcuffs'
+  | 'item_burner_phone'
+  | 'item_inverter'
+  | 'item_adrenaline'
+  | 'item_expired_meds'
+  | 'item_jammer';
+
 export interface ActionResult {
   ok: boolean;
   error?: string;
@@ -284,9 +300,13 @@ export interface ActionResult {
   /** Indicates a follow-up reload, round-break, or finish-match transition must run right after this GIF finishes! */
   hasPendingTransition?: boolean;
   /** Matching voice SFX to play in Discord Voice Channel */
-  soundEffect?: 'live_shot' | 'blank_shot' | 'reload';
+  soundEffect?: SoundEffectKind;
   /** Delay in ms after Discord edit so SFX hits right on the GIF impact frame */
   soundDelayMs?: number;
+  /** Optional secondary SFX (e.g. shell_drop during reload/beer, or stolen item SFX after Adrenaline injection) */
+  secondarySoundEffect?: SoundEffectKind;
+  /** Delay in ms for secondary SFX */
+  secondarySoundDelayMs?: number;
   /** Zero-lag natural Vietnamese voice cue */
   voiceCue?: VoiceNarrationCue;
   /** Human-readable narration text (kept for tests & fallback) */

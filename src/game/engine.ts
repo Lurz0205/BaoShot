@@ -9,6 +9,7 @@ import {
   type PlayerState,
   type PrivateIntel,
   type ShellType,
+  type SoundEffectKind,
 } from './types';
 import {
   BLANK_OPPONENT_QUIPS,
@@ -432,6 +433,7 @@ function finalizeMatchStart(
     state,
     soundEffect: 'reload',
     soundDelayMs: 250,
+    secondarySoundEffect: 'shell_drop',
     voiceCue: {
       clipId: pickRandom(['match_start_1', 'match_start_2'], rng),
     },
@@ -853,6 +855,7 @@ export function applyPendingTransition(
       state.phase === 'playing' && state.players[state.currentTurn].isBot,
     soundEffect: 'reload',
     soundDelayMs: 250,
+    secondarySoundEffect: 'shell_drop',
     voiceCue: {
       clipId: pickRandom(['reload_1', 'reload_2', 'reload_3'], rng),
     },
@@ -944,6 +947,7 @@ export function setPlayerReadyForNextRound(
       state.phase === 'playing' && state.players[state.currentTurn].isBot,
     soundEffect: 'reload',
     soundDelayMs: 450,
+    secondarySoundEffect: 'shell_drop',
     voiceCue: {
       clipId: pickRandom(['next_round_1', 'next_round_2'], rng),
     },
@@ -1326,8 +1330,10 @@ export function useItem(
   let privateIntel: PrivateIntel | undefined;
   let ejectedShell: ShellType | undefined;
   let healDelta: number | undefined;
-  let soundEffect: 'live_shot' | 'blank_shot' | 'reload' | undefined;
+  let soundEffect: SoundEffectKind | undefined;
   let soundDelayMs: number | undefined;
+  let secondarySoundEffect: SoundEffectKind | undefined;
+  let secondarySoundDelayMs: number | undefined;
   let ttsNarration = '';
   let possibleDeathSeat: PlayerSeat | undefined;
 
@@ -1335,6 +1341,8 @@ export function useItem(
     case 'magnifying_glass': {
       const nextShell = state.chamber[0];
       const label = nextShell === 'live' ? 'Đạn đỏ' : 'Đạn xanh';
+      soundEffect = 'item_magnifying_glass';
+      soundDelayMs = 1400;
       state.feed = pushFeed(
         state.feed,
         `${actor.name} dùng Kính Lúp để xem màu viên đạn đang nằm trong nòng.`
@@ -1354,6 +1362,8 @@ export function useItem(
 
     case 'handsaw': {
       state.barrelSawed = true;
+      soundEffect = 'item_handsaw';
+      soundDelayMs = 1400;
       state.feed = pushFeed(
         state.feed,
         `${actor.name} dùng Cưa Sắt cắt ngắn nòng súng. Phát bắn kế tiếp nếu là đạn đỏ sẽ gây mất 2 tim.`
@@ -1364,9 +1374,11 @@ export function useItem(
 
     case 'beer': {
       const ejected = state.chamber.shift();
-      soundEffect = 'reload';
+      soundEffect = 'item_beer';
       soundDelayMs = 1400;
       if (ejected) {
+        secondarySoundEffect = 'shell_drop';
+        secondarySoundDelayMs = 2250;
         ejectedShell = ejected;
         state.spentShells.push(ejected);
         const shellLabel = ejected === 'live' ? 'đạn đỏ' : 'đạn xanh';
@@ -1387,6 +1399,8 @@ export function useItem(
     }
 
     case 'cigarettes': {
+      soundEffect = 'item_cigarettes';
+      soundDelayMs = 1400;
       if (!actor.wiresCut && actor.hp < actor.maxHp) {
         actor.hp += 1;
         healDelta = 1;
@@ -1408,6 +1422,8 @@ export function useItem(
 
     case 'handcuffs': {
       opponent.cuffed = true;
+      soundEffect = 'item_handcuffs';
+      soundDelayMs = 1400;
       state.feed = pushFeed(
         state.feed,
         `${actor.name} dùng Còng Tay lên ${opponent.name}. ${opponent.name} sẽ bị mất lượt kế tiếp.`
@@ -1421,6 +1437,8 @@ export function useItem(
     }
 
     case 'burner_phone': {
+      soundEffect = 'item_burner_phone';
+      soundDelayMs = 1400;
       state.feed = pushFeed(
         state.feed,
         `${actor.name} nghe Điện Thoại để biết màu một viên đạn phía sau trong băng.`
@@ -1449,6 +1467,8 @@ export function useItem(
     }
 
     case 'inverter': {
+      soundEffect = 'item_inverter';
+      soundDelayMs = 1400;
       if (state.chamber.length > 0) {
         state.chamber[0] = state.chamber[0] === 'live' ? 'blank' : 'live';
       }
@@ -1468,6 +1488,8 @@ export function useItem(
     }
 
     case 'expired_meds': {
+      soundEffect = 'item_expired_meds';
+      soundDelayMs = 1400;
       const lucky = rng() < 0.5;
       if (lucky) {
         const before = actor.hp;
@@ -1500,6 +1522,8 @@ export function useItem(
 
     case 'jammer': {
       opponent.jammed = true;
+      soundEffect = 'item_jammer';
+      soundDelayMs = 1400;
       state.feed = pushFeed(
         state.feed,
         `${actor.name} dùng Phá Sóng lên ${opponent.name}. ${opponent.name} không dùng được đồ trong lượt kế tiếp.`
@@ -1572,6 +1596,11 @@ export function useItem(
           matchSentenceKey: `steal:${actorSeat}`,
           clipId: 'item_adrenaline',
         };
+        // Primary SFX plays on syringe injection (Frame 12 = 600ms); stolen item SFX plays on Stage 3 lock-in (Frame 58 = 2900ms)!
+        stolenRes.secondarySoundEffect = stolenRes.soundEffect;
+        stolenRes.secondarySoundDelayMs = 2900;
+        stolenRes.soundEffect = 'item_adrenaline';
+        stolenRes.soundDelayMs = 600;
       }
       return stolenRes;
     }
@@ -1621,6 +1650,8 @@ export function useItem(
     hasPendingTransition,
     soundEffect,
     soundDelayMs,
+    secondarySoundEffect,
+    secondarySoundDelayMs,
     voiceCue: itemVoiceCue,
     ttsNarration,
   };
