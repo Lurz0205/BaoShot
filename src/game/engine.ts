@@ -1,5 +1,7 @@
+import crypto from 'node:crypto';
 import {
   ALL_ITEM_IDS,
+  DEFAULT_AVATAR_SPRITE,
   ITEM_CATALOG,
   type ActionResult,
   type GameMode,
@@ -24,16 +26,28 @@ import {
 
 import { RANK_STAKE_POINTS } from './economy';
 
+/** Cryptographically unbiased uniform RNG in [0, 1) used by default for all game randomness. */
+export function secureRng(): number {
+  return crypto.randomInt(0, 0x1_0000_0000) / 0x1_0000_0000;
+}
+
 export interface CreateMatchOptions {
   matchId: string;
   channelId: string;
   guildId?: string;
   hostId: string;
   hostName: string;
+  hostAvatarSprite?: string;
   hostRankTierId?: number;
   hostRankPoints?: number;
   mode: GameMode;
-  invitedOpponent?: { id: string; name: string; rankTierId?: number; rankPoints?: number };
+  invitedOpponent?: {
+    id: string;
+    name: string;
+    avatarSprite?: string;
+    rankTierId?: number;
+    rankPoints?: number;
+  };
   maxRounds?: 1 | 3;
   maxPlayers?: number; // 2..4 for multi
   isRanked?: boolean;
@@ -43,10 +57,10 @@ export interface CreateMatchOptions {
 
 const MAX_ITEMS_PER_PLAYER = 6;
 const SEAT_AVATARS = [
-  'player_gas_mask',
-  'player_rebel',
-  'dealer_idle',
-  'dealer_aim',
+  DEFAULT_AVATAR_SPRITE,
+  'avatar_02',
+  'avatar_03',
+  'avatar_04',
 ] as const;
 
 export function getRoundConfig(
@@ -60,25 +74,25 @@ export function getRoundConfig(
   maxShells: number;
   wireCutThreshold: number;
 } {
-  // Single-round sudden duel: slightly more HP & items for juicy 1-round tactics
+  // Strictly enforce 3..7 shells across ALL modes, rounds, and player counts!
   if (maxRounds === 1) {
-    const extra = playerCount >= 3 ? 2 : 0;
+    const isMulti3Plus = playerCount >= 3;
     return {
-      maxHp: playerCount >= 3 ? 3 : 4,
+      maxHp: isMulti3Plus ? 3 : 4,
       itemsPerReload: 2,
-      minShells: 4 + extra,
-      maxShells: 6 + extra,
+      minShells: isMulti3Plus ? 5 : 4,
+      maxShells: isMulti3Plus ? 7 : 6,
       wireCutThreshold: 1,
     };
   }
 
-  const shellBoost = playerCount >= 3 ? 2 : 0;
+  const isMulti3Plus = playerCount >= 3;
   if (round <= 1) {
     return {
       maxHp: 3,
       itemsPerReload: 1,
-      minShells: 3 + shellBoost,
-      maxShells: 5 + shellBoost,
+      minShells: isMulti3Plus ? 4 : 3,
+      maxShells: isMulti3Plus ? 6 : 5,
       wireCutThreshold: 0,
     };
   }
@@ -86,16 +100,16 @@ export function getRoundConfig(
     return {
       maxHp: 4,
       itemsPerReload: 2,
-      minShells: 4 + shellBoost,
-      maxShells: 7 + shellBoost,
+      minShells: isMulti3Plus ? 5 : 4,
+      maxShells: isMulti3Plus ? 7 : 6,
       wireCutThreshold: 0,
     };
   }
   return {
     maxHp: 5,
     itemsPerReload: 3,
-    minShells: 5 + shellBoost,
-    maxShells: 8 + shellBoost,
+    minShells: 5,
+    maxShells: 7,
     wireCutThreshold: 2,
   };
 }
@@ -111,18 +125,21 @@ function shuffle<T>(arr: T[], rng: () => number): T[] {
 
 export function generateRack(
   round: number,
-  rng: () => number = Math.random,
+  rng: () => number = secureRng,
   maxRounds = 3,
   playerCount = 2
 ): { chamber: ShellType[]; liveCount: number; blankCount: number } {
   const cfg = getRoundConfig(round, maxRounds, playerCount);
-  const total =
-    cfg.minShells + Math.floor(rng() * (cfg.maxShells - cfg.minShells + 1));
+  const minS = Math.max(3, Math.min(7, cfg.minShells));
+  const maxS = Math.max(minS, Math.min(7, cfg.maxShells));
+  const total = minS + Math.floor(rng() * (maxS - minS + 1));
 
+  // Guarantee at least 1 live ('đạn đỏ') AND at least 1 blank ('đạn xanh') in every rack!
   const minLive = Math.max(1, Math.floor(total * 0.35));
   const maxLive = Math.min(total - 1, Math.ceil(total * 0.65));
-  const liveCount =
+  const rawLive =
     minLive + Math.floor(rng() * Math.max(1, maxLive - minLive + 1));
+  const liveCount = Math.max(1, Math.min(total - 1, rawLive));
   const blankCount = total - liveCount;
 
   const shells: ShellType[] = [
@@ -233,7 +250,7 @@ export function createMatch(opts: CreateMatchOptions): GameState {
     name: opts.hostName,
     isBot: false,
     ready: false,
-    avatarSprite: SEAT_AVATARS[0],
+    avatarSprite: opts.hostAvatarSprite || SEAT_AVATARS[0],
     rankTierId: opts.hostRankTierId ?? 1,
     rankPoints: opts.hostRankPoints ?? 0,
     hp: cfg.maxHp,
@@ -270,7 +287,7 @@ export function createMatch(opts: CreateMatchOptions): GameState {
       name: opts.invitedOpponent?.name ?? 'Chờ đối thủ',
       isBot: false,
       ready: false,
-      avatarSprite: SEAT_AVATARS[1],
+      avatarSprite: opts.invitedOpponent?.avatarSprite || SEAT_AVATARS[1],
       rankTierId: opts.invitedOpponent?.rankTierId ?? 1,
       rankPoints: opts.invitedOpponent?.rankPoints ?? 0,
       hp: cfg.maxHp,
@@ -337,8 +354,8 @@ export function createMatch(opts: CreateMatchOptions): GameState {
     feed: [
       `Đã mở bàn ${modeTag} (${roundTag}${rankTag}).`,
       opts.mode === 'dealer'
-        ? `Chủ Sòng đã sẵn sàng. ${opts.hostName} hãy bấm Nhập Tên & Sẵn Sàng để bắt đầu.`
-        : `Mỗi người hãy bấm Nhập Tên & Sẵn Sàng. Khi đủ người, bàn sẽ tự động bắt đầu.`,
+        ? `Chủ Sòng đã sẵn sàng. ${opts.hostName} hãy bấm Sẵn Sàng để bắt đầu.`
+        : `Mỗi người hãy bấm Sẵn Sàng. Khi đủ người, bàn sẽ tự động bắt đầu.`,
     ],
     lastVisual: {
       kind: 'idle',
@@ -354,7 +371,7 @@ export function createMatch(opts: CreateMatchOptions): GameState {
 
 export function startRoundRack(
   state: GameState,
-  rng: () => number = Math.random,
+  rng: () => number = secureRng,
   isNewRound = false
 ): Array<{ seat: PlayerSeat; items: ItemId[] }> {
   const cfg = getRoundConfig(state.round, state.maxRounds, state.players.length);
@@ -394,11 +411,14 @@ function finalizeMatchStart(
   rng: () => number
 ): ActionResult {
   // Trim any empty seats in multiplayer if started early (e.g. 3/4 players ready)
+  // while preserving each player's chosen custom avatarSprite!
   if (state.mode === 'multi') {
     const activePlayers = state.players.filter((p) => Boolean(p.id) && p.ready);
     activePlayers.forEach((p, idx) => {
       p.seat = idx;
-      p.avatarSprite = SEAT_AVATARS[idx % SEAT_AVATARS.length];
+      if (!p.avatarSprite) {
+        p.avatarSprite = SEAT_AVATARS[idx % SEAT_AVATARS.length];
+      }
     });
     state.players = activePlayers;
     state.maxPlayers = activePlayers.length;
@@ -455,8 +475,9 @@ export function setPlayerNameAndReady(
   state: GameState,
   userId: string,
   rawName: string,
-  rng: () => number = Math.random,
-  rankInfo?: { tierId: number; points: number }
+  rng: () => number = secureRng,
+  rankInfo?: { tierId: number; points: number },
+  avatarSprite?: string
 ): ActionResult {
   if (state.phase !== 'lobby') {
     return {
@@ -500,6 +521,9 @@ export function setPlayerNameAndReady(
 
   state.players[seat].name = cleanName;
   state.players[seat].ready = true;
+  if (avatarSprite) {
+    state.players[seat].avatarSprite = avatarSprite;
+  }
   if (rankInfo) {
     state.players[seat].rankTierId = rankInfo.tierId;
     state.players[seat].rankPoints = rankInfo.points;
@@ -515,7 +539,7 @@ export function setPlayerNameAndReady(
   if (readyCount < state.maxPlayers) {
     state.feed = pushFeed(
       state.feed,
-      `${cleanName} đã nhập tên và sẵn sàng (${readyCount}/${state.maxPlayers}).`
+      `${cleanName} đã sẵn sàng (${readyCount}/${state.maxPlayers}).`
     );
     return {
       ok: true,
@@ -533,7 +557,7 @@ export function setPlayerNameAndReady(
 export function startMultiMatchNow(
   state: GameState,
   userId: string,
-  rng: () => number = Math.random
+  rng: () => number = secureRng
 ): ActionResult {
   if (state.phase !== 'lobby' || state.mode !== 'multi') {
     return {
@@ -599,7 +623,7 @@ export function joinPvpLobby(
   state: GameState,
   userId: string,
   userName: string,
-  rng: () => number = Math.random
+  rng: () => number = secureRng
 ): ActionResult {
   return setPlayerNameAndReady(state, userId, userName, rng);
 }
@@ -740,7 +764,7 @@ function checkPostActionOutcome(
  */
 export function applyPendingTransition(
   state: GameState,
-  rng: () => number = Math.random
+  rng: () => number = secureRng
 ): ActionResult {
   const pending = state.pendingTransition;
   if (!pending || state.phase !== 'playing') {
@@ -788,6 +812,7 @@ export function applyPendingTransition(
       triggerDealerTurn: false,
       voiceCue: {
         matchSentenceKey: `win:${winSeat}`,
+        clipId: pickRandom(['endgame_win_1', 'endgame_win_2'], rng),
         fallbackText: tts,
       },
       ttsNarration: tts,
@@ -875,7 +900,7 @@ export function applyPendingTransition(
 export function setPlayerReadyForNextRound(
   state: GameState,
   userId: string,
-  rng: () => number = Math.random
+  rng: () => number = secureRng
 ): ActionResult {
   if (state.phase !== 'round_intermission') {
     return {
@@ -970,7 +995,7 @@ export function shootShotgun(
   state: GameState,
   actorUserId: string,
   target: 'self' | 'opponent' | PlayerSeat,
-  rng: () => number = Math.random
+  rng: () => number = secureRng
 ): ActionResult {
   if (state.phase !== 'playing') {
     return {
@@ -1130,11 +1155,24 @@ export function shootShotgun(
   } as { clipId?: string; matchSentenceKey?: string; fallbackText?: string };
 
   if (post.eventType === 'finish_match') {
-    // Shot GIF plays first with impact clip; Victory voice plays when finish_match transition triggers!
+    // Dedicated death voice plays on the lethal shot GIF; end-game victory voice plays on finish_match transition!
+    voiceCue = {
+      matchSentenceKey: `death:${targetSeat}`,
+      clipId: isSelf ? 'death_self_1' : pickRandom(['death_1', 'death_2'], rng),
+    };
+    ttsNarration = isSelf
+      ? pickTts('deathSelfShot', { actor: actor.name }, rng)
+      : pickTts('deathShot', { victim: victim.name }, rng);
     ttsNarration = `${ttsNarration} Phát bắn này đã khép lại trận đấu.`;
   } else if (post.eventType === 'round_break') {
     const rw = queuedTransition?.roundWinnerName ?? actor.name;
-    ttsNarration = `${ttsNarration} ${rw} đã thắng hiệp ${state.round}.`;
+    voiceCue = {
+      matchSentenceKey: `death:${targetSeat}`,
+      clipId: isSelf ? 'death_self_1' : pickRandom(['death_1', 'death_2'], rng),
+    };
+    ttsNarration = isSelf
+      ? `${pickTts('deathSelfShot', { actor: actor.name }, rng)} ${rw} đã thắng hiệp ${state.round}.`
+      : `${pickTts('deathShot', { victim: victim.name }, rng)} ${rw} đã thắng hiệp ${state.round}.`;
   } else if (blankSelfKeepTurn) {
     // Classic Buckshot Roulette rule: Blank shot on SELF -> KEEPS TURN!
     if (actor.jammed) {
@@ -1148,7 +1186,7 @@ export function shootShotgun(
     if (post.eliminatedSeat !== undefined && post.eliminatedName && post.aliveLeft) {
       voiceCue = {
         matchSentenceKey: `elim:${post.eliminatedSeat}`,
-        clipId: shotClipId,
+        clipId: isSelf ? 'death_self_1' : pickRandom(['death_1', 'death_2'], rng),
       };
       ttsNarration = `${ttsNarration} ${pickTts(
         'eliminated',
@@ -1216,7 +1254,7 @@ export function useItem(
     rng?: () => number;
   }
 ): ActionResult {
-  const rng = opts?.rng ?? Math.random;
+  const rng = opts?.rng ?? secureRng;
 
   if (state.phase !== 'playing') {
     return {

@@ -114,6 +114,11 @@ export const coquayCommand = new SlashCommandBuilder()
   )
   .addSubcommand((sub) =>
     sub
+      .setName('hoso')
+      .setDescription('Tạo hoặc sửa hồ sơ người chơi: đặt tên hiển thị và chọn 1 trong 16 ảnh đại diện.')
+  )
+  .addSubcommand((sub) =>
+    sub
       .setName('bxh')
       .setDescription('Xem bảng xếp hạng 10 người có điểm cao nhất trong server này.')
   )

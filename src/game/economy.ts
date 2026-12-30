@@ -151,6 +151,12 @@ export interface PlayerLedgerEntry {
   winStreak: number;
   bestStreak: number;
   peakPoints: number;
+  /** Custom profile display name chosen by the player */
+  profileName?: string;
+  /** Selected pixel-art avatar sprite key (avatar_01..avatar_16) */
+  avatarSprite?: string;
+  /** True once the player has explicitly completed profile setup */
+  profileSetup?: boolean;
 }
 
 interface EconomyFileSchema {
@@ -244,13 +250,47 @@ export class EconomyStore {
       };
       map[userId] = entry;
       this.save();
-    } else if (name.trim()) {
+    } else if (!entry.profileSetup && name.trim()) {
       const clean = name.trim().slice(0, 20);
       if (entry.name !== clean) {
         entry.name = clean;
         this.save();
       }
     }
+    return entry;
+  }
+
+  hasProfile(guildId: string | undefined, userId: string): boolean {
+    const entry = this.getGuildMap(guildId)[userId];
+    return Boolean(entry?.profileSetup && entry.profileName && entry.avatarSprite);
+  }
+
+  getProfile(
+    guildId: string | undefined,
+    userId: string
+  ): { name: string; avatarSprite: string; isSetup: boolean } | null {
+    const entry = this.getGuildMap(guildId)[userId];
+    if (!entry) return null;
+    const isSetup = Boolean(entry.profileSetup && entry.profileName && entry.avatarSprite);
+    return {
+      name: entry.profileName || entry.name,
+      avatarSprite: entry.avatarSprite || 'avatar_01',
+      isSetup,
+    };
+  }
+
+  setProfile(
+    guildId: string | undefined,
+    userId: string,
+    profile: { name: string; avatarSprite: string }
+  ): PlayerLedgerEntry {
+    const cleanName = profile.name.trim().replace(/\s+/g, ' ').slice(0, 18) || 'Người Chơi';
+    const entry = this.ensurePlayer(guildId, userId, cleanName);
+    entry.profileName = cleanName;
+    entry.name = cleanName;
+    entry.avatarSprite = profile.avatarSprite;
+    entry.profileSetup = true;
+    this.save();
     return entry;
   }
 

@@ -206,7 +206,7 @@ function transcodeMp3ToOggOpus(mp3Buffer: Buffer): Promise<Buffer> {
 
 /**
  * Zero-Lag Discord Voice SFX + Natural Vietnamese Voice Bank (Render Free Tier optimized):
- * 1) Pre-loads all 14 SFX + 39 pre-baked Vietnamese 48kHz Ogg/Opus voice clips into RAM (~1.0MB total)
+ * 1) Pre-loads all 14 SFX + 45 pre-baked Vietnamese 48kHz Ogg/Opus voice clips into RAM (~1.2MB total)
  *    -> zero latency, ZERO network RTT, ZERO ffmpeg CPU spikes during combat!
  * 2) Per-Match Complete Natural Sentence Pre-Warming (`warmMatchVoices`):
  *    Synthesizes whole fluent Vietnamese sentences containing the players' chosen names
@@ -335,12 +335,16 @@ export class VoiceSfxManager {
           sentence: `${cleanName} dùng Adrenaline lấy đồ của đối thủ và dùng luôn.`,
         },
         {
+          key: `death:${p.seat}`,
+          sentence: `${cleanName} đã hết tim và gục xuống sau phát đạn đỏ vừa rồi.`,
+        },
+        {
           key: `roundwin:${p.seat}`,
           sentence: `Hết hiệp này rồi, ${cleanName} đã giành phần thắng.`,
         },
         {
           key: `win:${p.seat}`,
-          sentence: `Chúc mừng ${cleanName} đã thắng chung cuộc bàn này.`,
+          sentence: `Trận đấu kết thúc rồi. Chúc mừng ${cleanName} đã giành chiến thắng chung cuộc.`,
         }
       );
       if (isMulti) {
@@ -438,6 +442,13 @@ export class VoiceSfxManager {
         this.notifyIdleIfQuiet(guildId);
       });
 
+      connection.on('error', (err) => {
+        console.warn(`[voice] VoiceConnection error in guild ${guildId}:`, err.message);
+        if (this.guilds.get(guildId)?.connection === connection) {
+          this.leaveGuild(guildId);
+        }
+      });
+
       connection.on(VoiceConnectionStatus.Disconnected, async () => {
         try {
           await Promise.race([
@@ -445,7 +456,9 @@ export class VoiceSfxManager {
             entersState(connection, VoiceConnectionStatus.Connecting, 5_000),
           ]);
         } catch {
-          this.leaveGuild(guildId);
+          if (this.guilds.get(guildId)?.connection === connection) {
+            this.leaveGuild(guildId);
+          }
         }
       });
 

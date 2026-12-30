@@ -132,6 +132,10 @@ async function bootstrap(): Promise<void> {
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
 
+  process.on('unhandledRejection', (reason) => {
+    console.warn('[runtime] Unhandled promise rejection:', reason);
+  });
+
   await client.login(token);
 }
 

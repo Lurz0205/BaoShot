@@ -11,7 +11,14 @@ import {
   TextInputStyle,
   type BaseMessageOptions,
 } from 'discord.js';
-import { ITEM_CATALOG, type GameState, type ItemId, type PrivateIntel } from '../game/types';
+import {
+  AVATAR_CATALOG,
+  ITEM_CATALOG,
+  getAvatarMeta,
+  type GameState,
+  type ItemId,
+  type PrivateIntel,
+} from '../game/types';
 import { getAliveOpponents, getReadyCount, getRemainingCounts } from '../game/engine';
 import {
   RANK_STAKE_POINTS,
@@ -20,6 +27,7 @@ import {
   type PlayerLedgerEntry,
 } from '../game/economy';
 import {
+  renderAvatarGalleryCard,
   renderGameBoard,
   renderLeaderboardCard,
   renderPrivateIntelCard,
@@ -35,6 +43,7 @@ import {
 } from './pixel-emojis';
 
 export const CUSTOM_ID_PREFIX = 'br';
+export const PROFILE_ID_PREFIX = 'pf';
 export const READY_NAME_INPUT_ID = 'player_name';
 
 export function buildCustomId(action: string, matchId: string): string {
@@ -49,8 +58,55 @@ export function parseCustomId(
   return { action: parts[1], matchId: parts[2] };
 }
 
+export function buildProfileCustomId(
+  action: 'select' | 'name' | 'save' | 'name_modal',
+  targetMatchId = 'global'
+): string {
+  return `${PROFILE_ID_PREFIX}:${action}:${targetMatchId}`;
+}
+
+export function parseProfileCustomId(
+  customId: string
+): { action: 'select' | 'name' | 'save' | 'name_modal'; matchId: string } | null {
+  const parts = customId.split(':');
+  if (parts.length !== 3 || parts[0] !== PROFILE_ID_PREFIX) return null;
+  const action = parts[1];
+  if (action !== 'select' && action !== 'name' && action !== 'save' && action !== 'name_modal') {
+    return null;
+  }
+  return { action, matchId: parts[2] };
+}
+
 /**
- * Discord Modal shown when a player clicks [Nhập Tên & Sẵn Sàng] in the pre-game lobby.
+ * Discord Modal for setting/editing the player's custom display name.
+ */
+export function buildProfileNameModal(
+  targetMatchId: string,
+  defaultName: string,
+  title = 'Đặt Tên Hiển Thị'
+): ModalBuilder {
+  const safeDefault = defaultName.trim().slice(0, 18);
+  const nameInput = new TextInputBuilder()
+    .setCustomId(READY_NAME_INPUT_ID)
+    .setLabel('Tên bạn muốn hiện trên bàn chơi')
+    .setPlaceholder('Ví dụ: Minh Khôi, Nam, Linh...')
+    .setStyle(TextInputStyle.Short)
+    .setMinLength(1)
+    .setMaxLength(18)
+    .setRequired(true);
+
+  if (safeDefault.length > 0) {
+    nameInput.setValue(safeDefault);
+  }
+
+  return new ModalBuilder()
+    .setCustomId(buildProfileCustomId('name_modal', targetMatchId))
+    .setTitle(title.slice(0, 45))
+    .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(nameInput));
+}
+
+/**
+ * Discord Modal shown when a player clicks [Sẵn Sàng] in the legacy modal path.
  */
 export function buildReadyNameModal(matchId: string, defaultName: string): ModalBuilder {
   const safeDefault = defaultName.trim().slice(0, 18);
@@ -69,8 +125,94 @@ export function buildReadyNameModal(matchId: string, defaultName: string): Modal
 
   return new ModalBuilder()
     .setCustomId(buildCustomId('ready_modal', matchId))
-    .setTitle('Nhập Tên & Sẵn Sàng')
+    .setTitle('Tạo Hồ Sơ & Sẵn Sàng')
     .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(nameInput));
+}
+
+/**
+ * Builds the ephemeral Profile Editor card with a full-width 640x400 4x4 avatar gallery PNG
+ * (showing all 16 avatars clearly numbered #01..#16) + 16-option selector + Name/Save buttons.
+ */
+export function buildProfileEditorPayload(params: {
+  playerName: string;
+  selectedSpriteKey: string;
+  isFirstSetup: boolean;
+  targetMatchId?: string;
+}): {
+  content: string;
+  embeds: EmbedBuilder[];
+  files: AttachmentBuilder[];
+  components: ActionRowBuilder<ButtonBuilder | StringSelectMenuBuilder>[];
+  attachments: [];
+} {
+  const selected = getAvatarMeta(params.selectedSpriteKey);
+  const targetMatchId = params.targetMatchId || 'global';
+  const media = renderAvatarGalleryCard({
+    selectedSpriteKey: selected.spriteKey,
+    playerName: params.playerName,
+    isFirstSetup: params.isFirstSetup,
+  });
+  const file = new AttachmentBuilder(media.buffer, { name: media.filename });
+
+  const selectMenu = new StringSelectMenuBuilder()
+    .setCustomId(buildProfileCustomId('select', targetMatchId))
+    .setPlaceholder('Chọn 1 trong 16 ảnh đại diện...')
+    .addOptions(
+      AVATAR_CATALOG.map((meta) =>
+        new StringSelectMenuOptionBuilder()
+          .setLabel(`#${String(meta.id).padStart(2, '0')} ${meta.name}`)
+          .setValue(meta.spriteKey)
+          .setDescription(meta.shortDesc.slice(0, 98))
+          .setDefault(meta.spriteKey === selected.spriteKey)
+      )
+    );
+
+  const isFromLobby = targetMatchId !== 'global';
+  const saveLabel = isFromLobby
+    ? params.isFirstSetup
+      ? 'Tạo Hồ Sơ & Sẵn Sàng'
+      : 'Lưu & Sẵn Sàng'
+    : 'Lưu Hồ Sơ';
+
+  const btnRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    withPixelEmoji(
+      new ButtonBuilder()
+        .setCustomId(buildProfileCustomId('name', targetMatchId))
+        .setLabel('Đổi Tên Hiển Thị')
+        .setStyle(ButtonStyle.Primary),
+      'px_target'
+    ),
+    withPixelEmoji(
+      new ButtonBuilder()
+        .setCustomId(buildProfileCustomId('save', targetMatchId))
+        .setLabel(saveLabel)
+        .setStyle(ButtonStyle.Success),
+      'px_join'
+    )
+  );
+
+  const header = params.isFirstSetup
+    ? `### ${pxText('px_join', '[HỒ SƠ]')} TẠO HỒ SƠ & SẴN SÀNG`
+    : `### ${pxText('px_join', '[HỒ SƠ]')} CHỈNH SỬA HỒ SƠ NGƯỜI CHƠI`;
+
+  const note = isFromLobby
+    ? '-# Chọn ảnh ở danh sách dưới, bấm **Đổi Tên Hiển Thị** nếu muốn đổi tên, rồi bấm nút xanh để lưu và vào bàn ngay.'
+    : '-# Sau khi lưu, các lần vào bàn sau bạn chỉ cần bấm một nút **Sẵn Sàng** là chơi luôn.';
+
+  return {
+    content: [
+      header,
+      `Tên hiện tại: **${params.playerName}**  ·  Ảnh đại diện: **#${String(selected.id).padStart(2, '0')} ${selected.name}**`,
+      note,
+    ].join('\n'),
+    embeds: [],
+    files: [file],
+    components: [
+      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(selectMenu),
+      btnRow,
+    ],
+    attachments: [],
+  };
 }
 
 function getSelectOptionDescription(id: ItemId): string {
@@ -190,7 +332,7 @@ export function buildBoardPayloadWithMeta(
       .join('  ·  ');
     lines.push(seatSummary);
     lines.push(
-      `-# ${pxText('px_alert', '[MẸO]')} Bạn hãy vào Cài đặt Discord → Trợ năng → bật mục **"Tự động phát ảnh GIF khi mở Discord"** để hình ảnh trong trận tự chạy mà không cần rê chuột.`
+      `-# ${pxText('px_alert', '[MẸO]')} Đã có hồ sơ thì bấm **Sẵn Sàng** để vào ngay; chưa có sẽ mở bảng tạo hồ sơ (tên + 16 ảnh). Sửa bằng **Hồ Sơ** hoặc \`/coquay hoso\`. Nhớ bật **Tự động phát ảnh GIF** trong **Cài đặt Discord → Trợ năng**.`
     );
   } else if (state.phase === 'round_intermission') {
     const readyCount = getReadyCount(state);
@@ -341,55 +483,73 @@ export function buildBoardComponents(
     const readyCount = getReadyCount(state);
     const anyHumanReady = state.players.some((p) => Boolean(p.id) && !p.isBot && p.ready);
 
-    const lobbyButtons: ButtonBuilder[] = [
-      withPixelEmoji(
-        new ButtonBuilder()
-          .setCustomId(buildCustomId('ready_modal', state.matchId))
-          .setLabel('Nhập Tên & Sẵn Sàng')
-          .setStyle(ButtonStyle.Success),
-        'px_join'
-      ),
-    ];
+    const readyBtn = withPixelEmoji(
+      new ButtonBuilder()
+        .setCustomId(buildCustomId('ready_modal', state.matchId))
+        .setLabel('Sẵn Sàng')
+        .setStyle(ButtonStyle.Success),
+      'px_join'
+    );
+    const profileBtn = withPixelEmoji(
+      new ButtonBuilder()
+        .setCustomId(buildCustomId('profile_open', state.matchId))
+        .setLabel('Hồ Sơ')
+        .setStyle(ButtonStyle.Primary),
+      'px_target'
+    );
+    const unreadyBtn = withPixelEmoji(
+      new ButtonBuilder()
+        .setCustomId(buildCustomId('unready', state.matchId))
+        .setLabel('Bỏ Sẵn Sàng')
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(!anyHumanReady),
+      'px_reload'
+    );
+    const voiceBtn = withPixelEmoji(
+      new ButtonBuilder()
+        .setCustomId(buildCustomId('voice_toggle', state.matchId))
+        .setLabel(voiceActive ? 'Tắt Giọng Đọc' : 'Bật Giọng Đọc')
+        .setStyle(voiceActive ? ButtonStyle.Success : ButtonStyle.Secondary),
+      'px_voice'
+    );
+    const cancelBtn = withPixelEmoji(
+      new ButtonBuilder()
+        .setCustomId(buildCustomId('cancel', state.matchId))
+        .setLabel('Hủy Bàn')
+        .setStyle(ButtonStyle.Secondary),
+      'px_close'
+    );
 
     if (state.mode === 'multi') {
-      lobbyButtons.push(
-        withPixelEmoji(
-          new ButtonBuilder()
-            .setCustomId(buildCustomId('start_now', state.matchId))
-            .setLabel(`Bắt Đầu Ngay (${readyCount} người)`)
-            .setStyle(ButtonStyle.Primary)
-            .setDisabled(readyCount < 2),
-          'px_fire'
+      const startNowBtn = withPixelEmoji(
+        new ButtonBuilder()
+          .setCustomId(buildCustomId('start_now', state.matchId))
+          .setLabel(`Bắt Đầu Ngay (${readyCount} người)`)
+          .setStyle(ButtonStyle.Primary)
+          .setDisabled(readyCount < 2),
+        'px_fire'
+      );
+      rows.push(
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          readyBtn,
+          startNowBtn,
+          profileBtn,
+          unreadyBtn,
+          voiceBtn
+        )
+      );
+      rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(cancelBtn));
+    } else {
+      rows.push(
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          readyBtn,
+          profileBtn,
+          unreadyBtn,
+          voiceBtn,
+          cancelBtn
         )
       );
     }
-
-    lobbyButtons.push(
-      withPixelEmoji(
-        new ButtonBuilder()
-          .setCustomId(buildCustomId('unready', state.matchId))
-          .setLabel('Bỏ Sẵn Sàng')
-          .setStyle(ButtonStyle.Secondary)
-          .setDisabled(!anyHumanReady),
-        'px_reload'
-      ),
-      withPixelEmoji(
-        new ButtonBuilder()
-          .setCustomId(buildCustomId('voice_toggle', state.matchId))
-          .setLabel(voiceActive ? 'Tắt Giọng Đọc' : 'Bật Giọng Đọc')
-          .setStyle(voiceActive ? ButtonStyle.Success : ButtonStyle.Secondary),
-        'px_voice'
-      ),
-      withPixelEmoji(
-        new ButtonBuilder()
-          .setCustomId(buildCustomId('cancel', state.matchId))
-          .setLabel('Hủy Bàn')
-          .setStyle(ButtonStyle.Secondary),
-        'px_close'
-      )
-    );
-
-    rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(...lobbyButtons));
     return rows;
   }
 

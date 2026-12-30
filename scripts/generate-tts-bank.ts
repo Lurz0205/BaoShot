@@ -74,6 +74,14 @@ export const STATIC_TTS_BANK: Record<string, string> = {
   item_expired_meds_heal: 'May quá, Thuốc Hết Hạn vẫn còn tác dụng và hồi liền hai tim.',
   item_expired_meds_poison: 'Xui rồi, uống nhầm Thuốc Hết Hạn bị đau bụng mất một tim.',
   item_jammer: 'Dùng Phá Sóng, đối thủ sẽ không dùng được đồ ở lượt kế tiếp.',
+
+  // Death & End-game announcements
+  death_1: 'Hết tim rồi, phát đạn đỏ vừa rồi đã hạ gục mục tiêu.',
+  death_2: 'Không còn tim nào nữa, một người chơi đã ngã gục.',
+  death_self_1: 'Tự bắn trúng đạn đỏ khi còn ít tim, thế là hết sạch tim luôn.',
+  endgame_win_1: 'Trận đấu đã kết thúc rồi. Chúc mừng người chiến thắng cuối cùng nhé.',
+  endgame_win_2: 'Hết trận rồi. Phần thắng đã thuộc về người trụ lại sau cùng.',
+  endgame_lose_1: 'Ván đấu khép lại rồi, hẹn gặp lại mọi người ở bàn tái đấu nhé.',
 };
 
 function mp3ToOggOpus(mp3: Buffer): Promise<Buffer> {

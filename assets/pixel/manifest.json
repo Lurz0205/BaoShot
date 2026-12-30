@@ -310,5 +310,101 @@
     "width": 33,
     "height": 36,
     "category": "vfx"
+  },
+  "avatar_01": {
+    "file": "characters/avatar_01.png",
+    "width": 52,
+    "height": 52,
+    "category": "characters"
+  },
+  "avatar_02": {
+    "file": "characters/avatar_02.png",
+    "width": 52,
+    "height": 52,
+    "category": "characters"
+  },
+  "avatar_03": {
+    "file": "characters/avatar_03.png",
+    "width": 52,
+    "height": 52,
+    "category": "characters"
+  },
+  "avatar_04": {
+    "file": "characters/avatar_04.png",
+    "width": 52,
+    "height": 52,
+    "category": "characters"
+  },
+  "avatar_05": {
+    "file": "characters/avatar_05.png",
+    "width": 52,
+    "height": 52,
+    "category": "characters"
+  },
+  "avatar_06": {
+    "file": "characters/avatar_06.png",
+    "width": 52,
+    "height": 52,
+    "category": "characters"
+  },
+  "avatar_07": {
+    "file": "characters/avatar_07.png",
+    "width": 52,
+    "height": 52,
+    "category": "characters"
+  },
+  "avatar_08": {
+    "file": "characters/avatar_08.png",
+    "width": 52,
+    "height": 52,
+    "category": "characters"
+  },
+  "avatar_09": {
+    "file": "characters/avatar_09.png",
+    "width": 52,
+    "height": 52,
+    "category": "characters"
+  },
+  "avatar_10": {
+    "file": "characters/avatar_10.png",
+    "width": 52,
+    "height": 52,
+    "category": "characters"
+  },
+  "avatar_11": {
+    "file": "characters/avatar_11.png",
+    "width": 52,
+    "height": 52,
+    "category": "characters"
+  },
+  "avatar_12": {
+    "file": "characters/avatar_12.png",
+    "width": 52,
+    "height": 52,
+    "category": "characters"
+  },
+  "avatar_13": {
+    "file": "characters/avatar_13.png",
+    "width": 52,
+    "height": 52,
+    "category": "characters"
+  },
+  "avatar_14": {
+    "file": "characters/avatar_14.png",
+    "width": 52,
+    "height": 52,
+    "category": "characters"
+  },
+  "avatar_15": {
+    "file": "characters/avatar_15.png",
+    "width": 52,
+    "height": 52,
+    "category": "characters"
+  },
+  "avatar_16": {
+    "file": "characters/avatar_16.png",
+    "width": 52,
+    "height": 52,
+    "category": "characters"
   }
 }

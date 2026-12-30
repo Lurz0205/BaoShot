@@ -1,5 +1,7 @@
 import {
+  AVATAR_CATALOG,
   ITEM_CATALOG,
+  getAvatarMeta,
   type GameState,
   type PlayerSeat,
   type PrivateIntel,
@@ -2588,6 +2590,107 @@ export function renderRankProfileCard(params: {
   return {
     buffer: surface.upscaleNearest(OUTPUT_SCALE).toPngBuffer(),
     filename: `rank_${Date.now()}.png`,
+    isAnimated: false,
+    loops: false,
+    width: NATIVE_W * OUTPUT_SCALE,
+    height: NATIVE_H * OUTPUT_SCALE,
+    frameCount: 1,
+    fps: 0,
+    durationMs: 0,
+  };
+}
+
+/**
+ * Renders a crisp 640x400 4x4 Pixel Art Avatar Gallery Card showing all 16 selectable avatars
+ * clearly numbered #01..#16 with their names and highlighting the currently selected avatar.
+ */
+export function renderAvatarGalleryCard(params: {
+  selectedSpriteKey?: string;
+  playerName?: string;
+  isFirstSetup?: boolean;
+}): RenderedBoardMedia {
+  const sprites = loadSpriteLibrary();
+  const selected = getAvatarMeta(params.selectedSpriteKey);
+  const surface = new PixelSurface(NATIVE_W, NATIVE_H, [7, 10, 14, 255]);
+  blitFullBg(surface, sprites.bg_lobby, [90, 100, 118, 255]);
+  surface.fillRect(0, 0, NATIVE_W, NATIVE_H, [6, 9, 14, 200]);
+
+  // Header (concise left & right labels with generous gap — zero overlap!)
+  surface.fillRect(0, 0, NATIVE_W, 18, [8, 12, 18, 248]);
+  surface.fillRect(0, 18, NATIVE_W, 1, COL_CRT_GREEN);
+  const title = params.isFirstSetup ? 'TẠO HỒ SƠ MỚI' : '16 ẢNH ĐẠI DIỆN';
+  surface.text(title, 8, 5, COL_CRT_GREEN);
+  surface.text(
+    `ĐÃ CHỌN: #${String(selected.id).padStart(2, '0')} ${selected.name.toUpperCase()}`,
+    NATIVE_W - 8,
+    5,
+    COL_AMBER,
+    { align: 'right' }
+  );
+
+  // 4x4 Avatar Grid (y=20..178 -> 4 rows of 38px + 2px gap, clear breathing room above footer line!)
+  const cols = 4;
+  const cellW = 74;
+  const cellH = 38;
+  const gapX = 4;
+  const gapY = 2;
+  const startX = 6;
+  const startY = 20;
+
+  for (let i = 0; i < AVATAR_CATALOG.length; i++) {
+    const meta = AVATAR_CATALOG[i];
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const cx = startX + col * (cellW + gapX);
+    const cy = startY + row * (cellH + gapY);
+    const isSelected = meta.spriteKey === selected.spriteKey;
+
+    surface.drawPanel(cx, cy, cellW, cellH, {
+      bg: isSelected ? [18, 40, 26, 252] : [10, 14, 20, 240],
+      border: isSelected ? COL_CRT_GREEN : [52, 62, 76, 255],
+      accent: isSelected ? COL_AMBER : [36, 44, 56, 255],
+    });
+
+    // Portrait cleanly centered at top, with #01..#16 badge at top-left
+    const spr = sprites[meta.spriteKey];
+    const iconSize = 24;
+    const ix = cx + Math.floor((cellW - iconSize) / 2);
+    const iy = cy + 2;
+    surface.fillRect(ix - 1, iy - 1, iconSize + 2, iconSize + 2, [6, 8, 12, 255]);
+    if (spr) {
+      surface.blitScaled(spr, ix, iy, iconSize, iconSize);
+    }
+    surface.strokeRect(
+      ix - 1,
+      iy - 1,
+      iconSize + 2,
+      iconSize + 2,
+      isSelected ? COL_CRT_GREEN : [42, 50, 64, 255],
+      1
+    );
+
+    const numLabel = `#${String(meta.id).padStart(2, '0')}`;
+    surface.text(numLabel, cx + 4, cy + 4, isSelected ? COL_AMBER : COL_CRT_CYAN);
+
+    // Full-width bottom name strip (70px wide -> fits full Vietnamese avatar names cleanly!)
+    surface.text(
+      truncatePixelText(meta.name.toUpperCase(), cellW - 6, 1),
+      cx + Math.floor(cellW / 2),
+      cy + 28,
+      isSelected ? COL_AMBER : COL_WHITE,
+      { align: 'center' }
+    );
+  }
+
+  const footer = params.playerName
+    ? `TÊN: ${truncatePixelText(params.playerName.toUpperCase(), 80, 1)} - CHỌN ẢNH Ở DANH SÁCH DƯỚI`
+    : 'CHỌN MỘT MẪU TỪ #01 ĐẾN #16 Ở DANH SÁCH DƯỚI';
+  drawBottomTicker(surface, footer, COL_CRT_GREEN);
+  surface.applyCrtScanlines(22);
+
+  return {
+    buffer: surface.upscaleNearest(OUTPUT_SCALE).toPngBuffer(),
+    filename: `avatars_${selected.id}_${Date.now()}.png`,
     isAnimated: false,
     loops: false,
     width: NATIVE_W * OUTPUT_SCALE,

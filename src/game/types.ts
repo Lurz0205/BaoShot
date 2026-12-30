@@ -115,6 +115,42 @@ export const ITEM_CATALOG: Record<ItemId, ItemMeta> = {
 
 export const ALL_ITEM_IDS: ItemId[] = Object.keys(ITEM_CATALOG) as ItemId[];
 
+export interface AvatarMeta {
+  id: number;
+  spriteKey: string;
+  name: string;
+  shortDesc: string;
+}
+
+export const AVATAR_CATALOG: readonly AvatarMeta[] = [
+  { id: 1, spriteKey: 'avatar_01', name: 'Mặt Nạ Khí', shortDesc: 'Mũ trùm xanh rêu, kính lọc phát sáng' },
+  { id: 2, spriteKey: 'avatar_02', name: 'Khăn Đỏ', shortDesc: 'Bịt mặt khăn đỏ, mắt vàng sắc lạnh' },
+  { id: 3, spriteKey: 'avatar_03', name: 'Kính Quét', shortDesc: 'Áo tối màu, kính quét xanh sáng' },
+  { id: 4, spriteKey: 'avatar_04', name: 'Cao Bồi', shortDesc: 'Mũ rộng vành nâu, áo choàng viền vàng' },
+  { id: 5, spriteKey: 'avatar_05', name: 'Tóc Đinh', shortDesc: 'Tóc hồng dựng cao, áo da đính gai' },
+  { id: 6, spriteKey: 'avatar_06', name: 'Bác Sĩ Quạ', shortDesc: 'Mũ đen chóp cao, mặt nạ mỏ dài' },
+  { id: 7, spriteKey: 'avatar_07', name: 'Bóng Đêm', shortDesc: 'Khăn trùm đen, băng trán thép, mắt đỏ' },
+  { id: 8, spriteKey: 'avatar_08', name: 'Bảo Hộ', shortDesc: 'Đồ vàng toàn thân, kính chắn tròn' },
+  { id: 9, spriteKey: 'avatar_09', name: 'Thám Tử', shortDesc: 'Mũ phớt xám, kính sáng, cổ áo dựng' },
+  { id: 10, spriteKey: 'avatar_10', name: 'Thợ Hàn', shortDesc: 'Mũ sắt nặng, khe kính cam rực' },
+  { id: 11, spriteKey: 'avatar_11', name: 'Mặt Nạ Quỷ', shortDesc: 'Mũ sừng cong, mặt nạ đỏ viền vàng' },
+  { id: 12, spriteKey: 'avatar_12', name: 'Y Tá', shortDesc: 'Mũ trắng chữ thập đỏ, khẩu trang xanh' },
+  { id: 13, spriteKey: 'avatar_13', name: 'Cựu Binh', shortDesc: 'Mũ nồi đỏ, bịt mắt đen, áo chiến thuật' },
+  { id: 14, spriteKey: 'avatar_14', name: 'Áo Trùm', shortDesc: 'Áo trùm tím đậm, tai nghe phát sáng' },
+  { id: 15, spriteKey: 'avatar_15', name: 'Phi Công', shortDesc: 'Mũ da bay, kính đồng, khăn trắng' },
+  { id: 16, spriteKey: 'avatar_16', name: 'Chú Hề', shortDesc: 'Mũ tím vàng hai sừng, mặt nạ chia đôi' },
+] as const;
+
+export const DEFAULT_AVATAR_SPRITE = 'avatar_01';
+
+export function getAvatarMeta(spriteKey?: string): AvatarMeta {
+  return AVATAR_CATALOG.find((a) => a.spriteKey === spriteKey) ?? AVATAR_CATALOG[0];
+}
+
+export function isValidAvatarSprite(spriteKey?: string): boolean {
+  return AVATAR_CATALOG.some((a) => a.spriteKey === spriteKey);
+}
+
 export type GameMode = 'dealer' | 'pvp' | 'multi';
 
 export type GamePhase =

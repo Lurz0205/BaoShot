@@ -155,6 +155,15 @@ export const TTS_POOLS = {
     '{victim} dừng cuộc chơi tại đây. Trên bàn còn {alive} người đấu tiếp.',
     '{victim} đã bị loại rồi. Còn {alive} người tiếp tục tranh thắng.',
   ],
+  deathShot: [
+    'Phát bắn kết liễu rồi. {victim} đã hết tim và ngã gục.',
+    '{victim} đã mất hết tim sau phát đạn đỏ vừa rồi.',
+    'Không còn tim nào nữa, {victim} dừng bước tại đây.',
+  ],
+  deathSelfShot: [
+    '{actor} tự bắn trúng đạn đỏ và hết sạch tim rồi.',
+    'Pha tự bắn cuối cùng khiến {actor} mất hết tim và thua luôn.',
+  ],
   turnNext: [
     'Tới lượt {next}.',
     'Chuyển súng sang cho {next}.',

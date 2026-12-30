@@ -36,7 +36,9 @@ import {
   getRankTierById,
 } from '../game/economy';
 import {
+  DEFAULT_AVATAR_SPRITE,
   ITEM_CATALOG,
+  isValidAvatarSprite,
   type ActionResult,
   type GameState,
   type ItemId,
@@ -49,13 +51,21 @@ import {
   buildBoardPayloadWithMeta,
   buildLeaderboardPayload,
   buildPrivateIntelPayload,
+  buildProfileEditorPayload,
+  buildProfileNameModal,
   buildRankProfilePayload,
-  buildReadyNameModal,
   parseCustomId,
+  parseProfileCustomId,
 } from './board-payload';
 import { ITEM_PIXEL_EMOJI, pxText, rankPixelEmoji } from './pixel-emojis';
 import { VoiceSfxManager } from './voice-sfx';
 import type { RenderedBoardMedia } from '../render/board-renderer';
+
+interface ProfileDraft {
+  name: string;
+  avatarSprite: string;
+  isFirstSetup: boolean;
+}
 
 interface ActiveSession {
   state: GameState;
@@ -120,9 +130,54 @@ function getDisplayName(
 export class GameSessionManager {
   private readonly sessionsByChannel = new Map<string, ActiveSession>();
   private readonly sessionsByMatchId = new Map<string, ActiveSession>();
+  private readonly profileDrafts = new Map<string, ProfileDraft>();
   readonly voice = new VoiceSfxManager();
   readonly economy = new EconomyStore();
   private cleanupTimer?: NodeJS.Timeout;
+
+  private draftKey(guildId: string | undefined, userId: string): string {
+    return `${guildId || 'global'}:${userId}`;
+  }
+
+  private getOrInitProfileDraft(
+    guildId: string | undefined,
+    userId: string,
+    fallbackName: string
+  ): ProfileDraft {
+    const key = this.draftKey(guildId, userId);
+    const saved = this.economy.getProfile(guildId, userId);
+    const existing = this.profileDrafts.get(key);
+    if (existing) return existing;
+    const draft: ProfileDraft = {
+      name: (saved?.name || fallbackName).trim().slice(0, 18) || 'Người Chơi',
+      avatarSprite: saved?.avatarSprite || DEFAULT_AVATAR_SPRITE,
+      isFirstSetup: !saved?.isSetup,
+    };
+    this.profileDrafts.set(key, draft);
+    return draft;
+  }
+
+  private getPlayerProfileOrFallback(
+    guildId: string | undefined,
+    userId: string,
+    fallbackName: string
+  ): { name: string; avatarSprite: string; hasSavedProfile: boolean } {
+    const saved = this.economy.getProfile(guildId, userId);
+    if (saved?.isSetup) {
+      return {
+        name: saved.name,
+        avatarSprite: isValidAvatarSprite(saved.avatarSprite)
+          ? saved.avatarSprite
+          : DEFAULT_AVATAR_SPRITE,
+        hasSavedProfile: true,
+      };
+    }
+    return {
+      name: fallbackName.trim().slice(0, 18) || 'Người Chơi',
+      avatarSprite: DEFAULT_AVATAR_SPRITE,
+      hasSavedProfile: false,
+    };
+  }
 
   startGc(): void {
     if (this.cleanupTimer) return;
@@ -158,13 +213,14 @@ export class GameSessionManager {
     return false;
   }
 
-  private deleteSession(channelId: string): void {
+  private deleteSession(channelId: string, keepVoice = false): void {
     const existing = this.sessionsByChannel.get(channelId);
     if (!existing) return;
     this.sessionsByChannel.delete(channelId);
     this.sessionsByMatchId.delete(existing.state.matchId);
     this.voice.clearMatchVoices(existing.state.matchId);
     if (
+      !keepVoice &&
       existing.state.guildId &&
       !this.hasOtherSessionsInGuild(existing.state.guildId, channelId)
     ) {
@@ -491,6 +547,11 @@ export class GameSessionManager {
       return;
     }
 
+    if (sub === 'hoso') {
+      await this.handleProfileCommand(interaction);
+      return;
+    }
+
     // solo, pvp, or multi -> ALL start in Pre-Game Ready Lobby!
     const channelId = interaction.channelId;
     const existing = this.sessionsByChannel.get(channelId);
@@ -503,8 +564,10 @@ export class GameSessionManager {
       return;
     }
 
+    const hostVoice = getMemberVoiceChannel(interaction.member);
     if (existing) {
-      this.deleteSession(channelId);
+      // Keep active voice connection alive if host is in voice (avoids destroy -> rejoin race!)
+      this.deleteSession(channelId, Boolean(hostVoice));
     }
 
     const enablePenalty = interaction.options.getBoolean('hinh_phat') ?? true;
@@ -517,12 +580,20 @@ export class GameSessionManager {
         ? Math.min(4, Math.max(2, interaction.options.getInteger('so_nguoi') ?? 4))
         : 2;
 
-    const hostName = getDisplayName(interaction.member, interaction.user.username);
     const guildId = interaction.guildId ?? undefined;
+    const rawHostName = getDisplayName(interaction.member, interaction.user.username);
+    const hostProfile = this.getPlayerProfileOrFallback(guildId, interaction.user.id, rawHostName);
+    const hostName = hostProfile.name;
     const hostRank = this.getPlayerRankSnapshot(guildId, interaction.user.id, hostName);
 
     let invitedOpponent:
-      | { id: string; name: string; rankTierId?: number; rankPoints?: number }
+      | {
+          id: string;
+          name: string;
+          avatarSprite?: string;
+          rankTierId?: number;
+          rankPoints?: number;
+        }
       | undefined;
     if (sub === 'pvp') {
       const oppUser = interaction.options.getUser('doi_thu');
@@ -543,10 +614,16 @@ export class GameSessionManager {
           });
           return;
         }
-        const oppRank = this.getPlayerRankSnapshot(guildId, oppUser.id, oppUser.username);
+        const oppProfile = this.getPlayerProfileOrFallback(
+          guildId,
+          oppUser.id,
+          oppUser.username
+        );
+        const oppRank = this.getPlayerRankSnapshot(guildId, oppUser.id, oppProfile.name);
         invitedOpponent = {
           id: oppUser.id,
-          name: oppUser.username,
+          name: oppProfile.name,
+          avatarSprite: oppProfile.avatarSprite,
           rankTierId: oppRank.rankTierId,
           rankPoints: oppRank.rankPoints,
         };
@@ -555,10 +632,10 @@ export class GameSessionManager {
 
     await interaction.deferReply();
 
-    // Auto-join host's voice channel if they are currently in voice
-    const hostVoice = getMemberVoiceChannel(interaction.member);
+    // Auto-join host's voice channel ONLY when the host is already in voice at table creation time.
+    // If the host creates the table outside a voice channel, play silently with zero narration!
     if (hostVoice && guildId) {
-      await this.voice.joinChannel(hostVoice);
+      await this.voice.joinChannel(hostVoice).catch(() => {});
     }
 
     const matchId = crypto.randomBytes(4).toString('hex');
@@ -569,6 +646,7 @@ export class GameSessionManager {
       guildId,
       hostId: interaction.user.id,
       hostName,
+      hostAvatarSprite: hostProfile.avatarSprite,
       hostRankTierId: hostRank.rankTierId,
       hostRankPoints: hostRank.rankPoints,
       mode,
@@ -643,6 +721,31 @@ export class GameSessionManager {
       serverRank: { rank: rankInfo.rank, totalPlayers: rankInfo.totalPlayers },
     });
     await interaction.editReply(payload);
+  }
+
+  private async handleProfileCommand(
+    interaction: ChatInputCommandInteraction
+  ): Promise<void> {
+    const guildId = interaction.guildId ?? undefined;
+    const fallbackName = getDisplayName(interaction.member, interaction.user.username);
+    const saved = this.economy.getProfile(guildId, interaction.user.id);
+    const draft: ProfileDraft = {
+      name: (saved?.name || fallbackName).trim().slice(0, 18) || 'Người Chơi',
+      avatarSprite: saved?.avatarSprite || DEFAULT_AVATAR_SPRITE,
+      isFirstSetup: !saved?.isSetup,
+    };
+    this.profileDrafts.set(this.draftKey(guildId, interaction.user.id), draft);
+
+    const payload = buildProfileEditorPayload({
+      playerName: draft.name,
+      selectedSpriteKey: draft.avatarSprite,
+      isFirstSetup: draft.isFirstSetup,
+      targetMatchId: 'global',
+    });
+    await interaction.reply({
+      ...payload,
+      flags: MessageFlags.Ephemeral,
+    });
   }
 
   private async handleVoiceSlashCommand(
@@ -722,8 +825,11 @@ export class GameSessionManager {
         fallbackText: 'Bot đã vào kênh thoại rồi, tiếng súng và giọng đọc đã sẵn sàng.',
       },
     });
-    if (activeSession?.boardMessage) {
-      await this.unlockControlsInPlace(activeSession);
+    if (activeSession) {
+      activeSession.state.updatedAt = Date.now();
+      if (activeSession.boardMessage) {
+        await this.unlockControlsInPlace(activeSession);
+      }
     }
     await interaction.editReply(
       `${pxText('px_voice', '[THOẠI]')} Bot đã vào kênh **${vc.name}**. Từ giờ tiếng súng và giọng đọc sẽ tự chạy theo từng lượt trên bàn.`
@@ -846,6 +952,40 @@ export class GameSessionManager {
   }
 
   async handleModalSubmit(interaction: ModalSubmitInteraction): Promise<void> {
+    const profileParsed = parseProfileCustomId(interaction.customId);
+    if (profileParsed && profileParsed.action === 'name_modal') {
+      const guildId = interaction.guildId ?? undefined;
+      const userId = interaction.user.id;
+      const fallback = getDisplayName(interaction.member, interaction.user.username);
+      const draft = this.getOrInitProfileDraft(guildId, userId, fallback);
+      const rawName = interaction.fields.getTextInputValue(READY_NAME_INPUT_ID);
+      const cleanName = rawName.trim().replace(/\s+/g, ' ').slice(0, 18);
+      if (!cleanName) {
+        await interaction.reply({
+          content: 'Tên hiển thị đang bị trống. Bạn hãy nhập ít nhất một ký tự nhé.',
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      draft.name = cleanName;
+      this.profileDrafts.set(this.draftKey(guildId, userId), draft);
+      const payload = buildProfileEditorPayload({
+        playerName: draft.name,
+        selectedSpriteKey: draft.avatarSprite,
+        isFirstSetup: draft.isFirstSetup,
+        targetMatchId: profileParsed.matchId,
+      });
+      if (interaction.isFromMessage()) {
+        await interaction.update(payload);
+      } else {
+        await interaction.reply({
+          ...payload,
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+      return;
+    }
+
     const parsed = parseCustomId(interaction.customId);
     if (!parsed || parsed.action !== 'ready_modal') return;
 
@@ -878,14 +1018,40 @@ export class GameSessionManager {
     }
 
     const rawName = interaction.fields.getTextInputValue(READY_NAME_INPUT_ID);
+    const savedProfile = this.economy.getProfile(state.guildId, userId);
+    const avatarSprite =
+      savedProfile?.avatarSprite && isValidAvatarSprite(savedProfile.avatarSprite)
+        ? savedProfile.avatarSprite
+        : DEFAULT_AVATAR_SPRITE;
+    this.economy.setProfile(state.guildId, userId, { name: rawName, avatarSprite });
+
+    await this.executeReadyFlow(session, interaction, userId, rawName, avatarSprite, false);
+  }
+
+  private async executeReadyFlow(
+    session: ActiveSession,
+    interaction: ButtonInteraction | ModalSubmitInteraction,
+    userId: string,
+    rawName: string,
+    avatarSprite: string,
+    isFromButton: boolean
+  ): Promise<void> {
+    const { state } = session;
     const rankSnapshot = this.getPlayerRankSnapshot(state.guildId, userId, rawName);
 
     session.busy = true;
     try {
-      const res = setPlayerNameAndReady(state, userId, rawName, Math.random, {
-        tierId: rankSnapshot.rankTierId,
-        points: rankSnapshot.rankPoints,
-      });
+      const res = setPlayerNameAndReady(
+        state,
+        userId,
+        rawName,
+        undefined,
+        {
+          tierId: rankSnapshot.rankTierId,
+          points: rankSnapshot.rankPoints,
+        },
+        avatarSprite
+      );
       if (!res.ok) {
         await interaction.reply({
           content: res.error ?? 'Bot chưa thể xác nhận sẵn sàng cho bạn lúc này. Hãy thử bấm lại nhé.',
@@ -894,22 +1060,18 @@ export class GameSessionManager {
         return;
       }
 
-      // ACK Discord IMMEDIATELY (<50ms) BEFORE joining voice or rendering GIFs!
-      if (interaction.isFromMessage()) {
+      // ACK Discord IMMEDIATELY (<50ms) BEFORE rendering GIFs!
+      const isModalFromMsg = !isFromButton && !interaction.isButton() && interaction.isFromMessage();
+      if (isFromButton) {
+        await (interaction as ButtonInteraction).deferUpdate();
+      } else if (isModalFromMsg) {
         await interaction.deferUpdate();
       } else {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       }
 
-      if (state.guildId && !this.voice.isConnected(state.guildId)) {
-        const vc = getMemberVoiceChannel(interaction.member);
-        if (vc) {
-          await this.voice.joinChannel(vc).catch(() => false);
-        }
-      }
-
+      // NOTE: Do NOT auto-join voice here! Voice auto-joins ONLY when host creates the table inside voice.
       const matchJustStarted = state.phase === 'playing';
-      // Warm natural whole-sentence player-name announcements as soon as a player readies up!
       this.voice.warmMatchVoices(
         state.matchId,
         state.guildId,
@@ -919,10 +1081,9 @@ export class GameSessionManager {
 
       this.voice.prefetchTts(state.guildId, res.ttsNarration, state.matchId, res.voiceCue);
 
-      // If match just started -> send fresh Reload Shuffle GIF message & delete lobby message (zero flash!)
       const { payload, media } = this.buildPayloadWithMeta(state, matchJustStarted);
       await this.replaceBoardMessage(session, payload, media.isAnimated);
-      if (!interaction.isFromMessage()) {
+      if (!isFromButton && !isModalFromMsg) {
         await interaction.deleteReply().catch(() => {});
       }
 
@@ -936,9 +1097,147 @@ export class GameSessionManager {
     }
   }
 
+  private async handleProfileComponentInteraction(
+    interaction: ButtonInteraction | StringSelectMenuInteraction,
+    parsed: { action: 'select' | 'name' | 'save' | 'name_modal'; matchId: string }
+  ): Promise<void> {
+    const guildId = interaction.guildId ?? undefined;
+    const userId = interaction.user.id;
+    const fallback = getDisplayName(interaction.member, interaction.user.username);
+    const draft = this.getOrInitProfileDraft(guildId, userId, fallback);
+
+    if (parsed.action === 'select' && interaction.isStringSelectMenu()) {
+      const picked = interaction.values[0];
+      if (isValidAvatarSprite(picked)) {
+        draft.avatarSprite = picked;
+        this.profileDrafts.set(this.draftKey(guildId, userId), draft);
+      }
+      const payload = buildProfileEditorPayload({
+        playerName: draft.name,
+        selectedSpriteKey: draft.avatarSprite,
+        isFirstSetup: draft.isFirstSetup,
+        targetMatchId: parsed.matchId,
+      });
+      await interaction.update(payload);
+      return;
+    }
+
+    if (parsed.action === 'name' && interaction.isButton()) {
+      await interaction.showModal(
+        buildProfileNameModal(parsed.matchId, draft.name, 'Đổi Tên Hiển Thị')
+      );
+      return;
+    }
+
+    if (parsed.action === 'save' && interaction.isButton()) {
+      const cleanName = draft.name.trim().replace(/\s+/g, ' ').slice(0, 18) || fallback;
+      const safeAvatar = isValidAvatarSprite(draft.avatarSprite)
+        ? draft.avatarSprite
+        : DEFAULT_AVATAR_SPRITE;
+      this.economy.setProfile(guildId, userId, {
+        name: cleanName,
+        avatarSprite: safeAvatar,
+      });
+      this.profileDrafts.delete(this.draftKey(guildId, userId));
+
+      // If opened from a lobby, ALSO mark player Ready in that lobby immediately!
+      if (parsed.matchId !== 'global') {
+        const session = this.sessionsByMatchId.get(parsed.matchId);
+        if (!session) {
+          await interaction.update({
+            content:
+              'Đã lưu hồ sơ của bạn xong. Tuy nhiên bàn chơi trước đó đã đóng, bạn hãy dùng `/coquay` để mở bàn mới nhé.',
+            embeds: [],
+            files: [],
+            attachments: [],
+            components: [],
+          });
+          return;
+        }
+
+        // Check if match is still in lobby so we can auto-ready them
+        if (session.state.phase === 'lobby' && !session.busy) {
+          const auth = this.isAuthorizedOnBoard(session.state, userId, 'ready_modal');
+          if (auth.allowed) {
+            const rankSnapshot = this.getPlayerRankSnapshot(
+              session.state.guildId,
+              userId,
+              cleanName
+            );
+            session.busy = true;
+            try {
+              const res = setPlayerNameAndReady(
+                session.state,
+                userId,
+                cleanName,
+                undefined,
+                { tierId: rankSnapshot.rankTierId, points: rankSnapshot.rankPoints },
+                safeAvatar
+              );
+              if (!res.ok) {
+                await interaction.update({
+                  content: `Đã lưu hồ sơ **${cleanName}**. (${res.error ?? 'Chưa thể sẵn sàng vào bàn này.'})`,
+                  embeds: [],
+                  files: [],
+                  attachments: [],
+                  components: [],
+                });
+                return;
+              }
+              await interaction.update({
+                content: `Đã lưu hồ sơ **${cleanName}** và sẵn sàng vào bàn rồi.`,
+                embeds: [],
+                files: [],
+                attachments: [],
+                components: [],
+              });
+
+              const matchJustStarted = res.state.phase === 'playing';
+              this.voice.warmMatchVoices(
+                session.state.matchId,
+                session.state.guildId,
+                session.state.players,
+                session.state.mode === 'multi'
+              );
+              this.voice.prefetchTts(
+                session.state.guildId,
+                res.ttsNarration,
+                session.state.matchId,
+                res.voiceCue
+              );
+              const { payload, media } = this.buildPayloadWithMeta(session.state, matchJustStarted);
+              await this.replaceBoardMessage(session, payload, media.isAnimated);
+              this.triggerSyncedAudio(session.state, res, media);
+              if (matchJustStarted) {
+                await this.completeActionLifecycle(session, res, media);
+              }
+            } finally {
+              session.busy = false;
+            }
+            return;
+          }
+        }
+      }
+
+      await interaction.update({
+        content: `Đã lưu hồ sơ của bạn: **${cleanName}**. Từ lần sau khi vào bàn, bạn chỉ cần bấm **Sẵn Sàng** là chơi luôn nhé.`,
+        embeds: [],
+        files: [],
+        attachments: [],
+        components: [],
+      });
+    }
+  }
+
   async handleComponentInteraction(
     interaction: ButtonInteraction | StringSelectMenuInteraction
   ): Promise<void> {
+    const profileParsed = parseProfileCustomId(interaction.customId);
+    if (profileParsed) {
+      await this.handleProfileComponentInteraction(interaction, profileParsed);
+      return;
+    }
+
     const parsed = parseCustomId(interaction.customId);
     if (!parsed) return;
 
@@ -954,17 +1253,19 @@ export class GameSessionManager {
     const { state } = session;
     const userId = interaction.user.id;
 
-    // 0) STRICT PARTICIPANT LOCK
-    const auth = this.isAuthorizedOnBoard(state, userId, parsed.action);
-    if (!auth.allowed) {
-      await interaction.reply({
-        content: auth.reason ?? 'Bạn không ngồi trong bàn này nên không thể bấm nút ở đây.',
-        flags: MessageFlags.Ephemeral,
-      });
-      return;
+    // 0) STRICT PARTICIPANT LOCK (allow anyone to view/edit their own profile via lobby Hồ Sơ button!)
+    if (parsed.action !== 'profile_open') {
+      const auth = this.isAuthorizedOnBoard(state, userId, parsed.action);
+      if (!auth.allowed) {
+        await interaction.reply({
+          content: auth.reason ?? 'Bạn không ngồi trong bàn này nên không thể bấm nút ở đây.',
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
     }
 
-    if (session.busy && parsed.action !== 'bag_info') {
+    if (session.busy && parsed.action !== 'bag_info' && parsed.action !== 'profile_open') {
       await interaction.reply({
         content: 'Lượt vừa rồi vẫn đang chạy hình ảnh và giọng đọc. Bạn đợi một lát cho chạy xong rồi bấm lại nhé.',
         flags: MessageFlags.Ephemeral,
@@ -974,8 +1275,41 @@ export class GameSessionManager {
 
     const displayName = getDisplayName(interaction.member, interaction.user.username);
 
-    // 1) Pre-Game Ready Modal
+    // 0b) Lobby [Hồ Sơ] button -> opens ephemeral big 4x4 avatar gallery + name editor
+    if (parsed.action === 'profile_open' && interaction.isButton()) {
+      const saved = this.economy.getProfile(state.guildId, userId);
+      const draft: ProfileDraft = {
+        name: (saved?.name || displayName).trim().slice(0, 18) || 'Người Chơi',
+        avatarSprite: saved?.avatarSprite || DEFAULT_AVATAR_SPRITE,
+        isFirstSetup: !saved?.isSetup,
+      };
+      this.profileDrafts.set(this.draftKey(state.guildId, userId), draft);
+      const payload = buildProfileEditorPayload({
+        playerName: draft.name,
+        selectedSpriteKey: draft.avatarSprite,
+        isFirstSetup: draft.isFirstSetup,
+        targetMatchId: state.phase === 'lobby' ? state.matchId : 'global',
+      });
+      await interaction.reply({
+        ...payload,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    // 1) Smart Lobby [Sẵn Sàng] button:
+    //    - Returning player WITH saved profile -> 1-click instant Ready!
+    //    - First-time player WITHOUT saved profile -> opens big 4x4 Avatar + Name profile setup!
     if (parsed.action === 'ready_modal' && interaction.isButton()) {
+      const saved = this.economy.getProfile(state.guildId, userId);
+      if (saved?.isSetup) {
+        const safeAvatar = isValidAvatarSprite(saved.avatarSprite)
+          ? saved.avatarSprite
+          : DEFAULT_AVATAR_SPRITE;
+        await this.executeReadyFlow(session, interaction, userId, saved.name, safeAvatar, true);
+        return;
+      }
+
       const seat = getPlayerSeatById(state, userId);
       const existingName = seat !== null ? state.players[seat].name : '';
       const prefill =
@@ -984,7 +1318,22 @@ export class GameSessionManager {
         !existingName.startsWith('Ghế trống')
           ? existingName
           : displayName;
-      await interaction.showModal(buildReadyNameModal(state.matchId, prefill));
+      const draft: ProfileDraft = {
+        name: prefill.trim().slice(0, 18) || 'Người Chơi',
+        avatarSprite: DEFAULT_AVATAR_SPRITE,
+        isFirstSetup: true,
+      };
+      this.profileDrafts.set(this.draftKey(state.guildId, userId), draft);
+      const payload = buildProfileEditorPayload({
+        playerName: draft.name,
+        selectedSpriteKey: draft.avatarSprite,
+        isFirstSetup: true,
+        targetMatchId: state.matchId,
+      });
+      await interaction.reply({
+        ...payload,
+        flags: MessageFlags.Ephemeral,
+      });
       return;
     }
 
@@ -1122,6 +1471,7 @@ export class GameSessionManager {
           guildId: state.guildId,
           hostId: oldP0.id,
           hostName: oldP0.name,
+          hostAvatarSprite: oldP0.avatarSprite,
           hostRankTierId: p0Rank.rankTierId,
           hostRankPoints: p0Rank.rankPoints,
           mode: state.mode,
@@ -1130,6 +1480,7 @@ export class GameSessionManager {
               ? {
                   id: oldP1.id,
                   name: oldP1.name,
+                  avatarSprite: oldP1.avatarSprite,
                   rankTierId: p1Rank?.rankTierId,
                   rankPoints: p1Rank?.rankPoints,
                 }
@@ -1190,7 +1541,11 @@ export class GameSessionManager {
           await interaction.deferUpdate();
           this.settleIfFinished(state);
           const tts = `${quitter.name} đã xin thua. ${state.players[winSeat].name} thắng chung cuộc bàn này.`;
-          const voiceCue = { matchSentenceKey: `win:${winSeat}`, fallbackText: tts };
+          const voiceCue = {
+            matchSentenceKey: `win:${winSeat}`,
+            clipId: 'endgame_win_1',
+            fallbackText: tts,
+          };
           this.voice.prefetchTts(state.guildId, tts, state.matchId, voiceCue);
           const finRender = this.buildPayloadWithMeta(state, false);
           await this.replaceBoardMessage(session, finRender.payload, finRender.media.isAnimated);
@@ -1652,7 +2007,7 @@ export class GameSessionManager {
           '**1. Cách mở bàn và tính điểm xếp hạng:**',
           `${pxText('px_join', '[LỆNH]')} Dùng \`/coquay solo\` để đấu với Chủ Sòng, \`/coquay pvp\` để đấu 2 người, hoặc \`/coquay multi\` để mở bàn 2–4 người. Bạn có thể chọn chơi 1 hiệp nhanh hoặc 3 hiệp thắng 2.`,
           `${pxText('px_crown', '[ĐIỂM]')} Khi bật đấu xếp hạng, mỗi người đặt **${RANK_STAKE_POINTS} điểm** mỗi trận. Bàn 2 người thắng cộng 2 điểm, thua trừ 2 điểm; bàn 3 người thắng cộng 4 điểm; bàn 4 người thắng cộng 6 điểm. Điểm thấp nhất là 0 điểm.`,
-          `${pxText('px_rank_8', '[HẠNG]')} Dùng \`/coquay rank\` để xem hồ sơ và bậc hạng của bạn, dùng \`/coquay bxh\` để xem 10 người cao điểm nhất server.`,
+          `${pxText('px_rank_8', '[HẠNG]')} Dùng \`/coquay hoso\` để đặt tên và chọn 1 trong 16 ảnh đại diện, \`/coquay rank\` để xem điểm và bậc hạng, \`/coquay bxh\` để xem 10 người cao điểm nhất server.`,
           `-# 8 bậc hạng: ${rankLines}`,
           '',
           '**2. Luật bắn, Khóa Máu và giọng đọc:**',
