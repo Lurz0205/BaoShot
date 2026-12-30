@@ -130,6 +130,10 @@ export interface PlayerState {
   isBot: boolean;
   ready: boolean;
   avatarSprite: string;
+  /** 1..8 pixel art rank tier ID */
+  rankTierId: number;
+  /** Current Ranked Points (RP) */
+  rankPoints: number;
   hp: number;
   maxHp: number;
   items: ItemId[];
@@ -146,16 +150,18 @@ export type BoardAnimationKind =
   | 'fire_live'
   | 'fire_blank'
   | 'item_use'
+  | 'round_break'
   | 'round_clear'
   | 'victory';
 
-export type PendingTransitionKind = 'reload_rack' | 'next_round';
+export type PendingTransitionKind = 'reload_rack' | 'round_break' | 'finish_match';
 
 export interface PendingTransitionInfo {
   kind: PendingTransitionKind;
   nextRound: number;
   roundWinnerSeat?: PlayerSeat;
   roundWinnerName?: string;
+  loserSeat?: PlayerSeat;
   nextStarterSeat: PlayerSeat;
 }
 
@@ -191,10 +197,15 @@ export interface PenaltyCard {
 }
 
 export interface SettlementSummary {
-  betAmount: number;
+  isRanked: boolean;
+  stakePerPlayer: number;
   potTotal: number;
   winnerGain: number;
   winnerBalance: number;
+  winnerTierId: number;
+  winnerTierName: string;
+  promoted: boolean;
+  demotedLoserNames: string[];
 }
 
 export interface GameState {
@@ -207,7 +218,10 @@ export interface GameState {
   round: number; // 1..maxRounds
   maxRounds: number; // 1 or 3
   maxPlayers: number; // 2 for dealer/pvp, 2..4 for multi
-  betAmount: number; // 0 = free rank points, >0 = points wager per player
+  /** True = Ranked match (fixed 2 RP per player); False = Casual */
+  isRanked: boolean;
+  /** Fixed 2 RP when isRanked=true, 0 otherwise */
+  rankStake: number;
   enablePenalty: boolean;
   players: PlayerState[];
   currentTurn: PlayerSeat;
@@ -222,8 +236,12 @@ export interface GameState {
   barrelSawed: boolean;
   /** Pending adrenaline steal selection by current player */
   pendingAdrenaline: boolean;
-  /** Queued reload / round-clear cutscene waiting to run after current shot/item GIF completes */
+  /** Queued reload / round-break / finish-match transition waiting to run after lethal shot/item GIF completes */
   pendingTransition?: PendingTransitionInfo;
+  /** Stored winner name during round_intermission pause screen */
+  intermissionWinnerName?: string;
+  /** Stored next-round starter seat during round_intermission pause screen */
+  intermissionNextStarterSeat?: PlayerSeat;
   /** Compact 1-3 line Vietnamese live event feed (never spams channel) */
   feed: string[];
   lastVisual: LastActionVisual;
@@ -235,6 +253,20 @@ export interface GameState {
   updatedAt: number;
 }
 
+/**
+ * Structured audio cue for zero-lag natural Vietnamese Voice Bank playback.
+ * Never splices a separate name audio clip onto a verb clip — plays either
+ * a pre-baked natural studio clip (0ms) or a pre-rendered complete natural sentence.
+ */
+export interface VoiceNarrationCue {
+  /** Pre-baked studio static clip ID (from assets/audio/tts/*.ogg) — 0ms latency! */
+  clipId?: string;
+  /** Optional per-match pre-warmed complete natural sentence key (e.g. "turn:0", "win:1", "roundwin:0", "elim:2") */
+  matchSentenceKey?: string;
+  /** Fallback natural Vietnamese sentence if neither clip nor match sentence exists */
+  fallbackText?: string;
+}
+
 export interface ActionResult {
   ok: boolean;
   error?: string;
@@ -242,12 +274,14 @@ export interface ActionResult {
   privateIntel?: PrivateIntel;
   /** Indicates the bot Dealer should take a turn next */
   triggerDealerTurn?: boolean;
-  /** Indicates a follow-up reload or next-round cutscene must play right after this GIF finishes! */
+  /** Indicates a follow-up reload, round-break, or finish-match transition must run right after this GIF finishes! */
   hasPendingTransition?: boolean;
   /** Matching voice SFX to play in Discord Voice Channel */
   soundEffect?: 'live_shot' | 'blank_shot' | 'reload';
-  /** Delay in ms after Discord embed edit so SFX hits right on the GIF impact frame */
+  /** Delay in ms after Discord edit so SFX hits right on the GIF impact frame */
   soundDelayMs?: number;
-  /** Short randomized Vietnamese TTS commentary queued right after SFX */
+  /** Zero-lag natural Vietnamese voice cue */
+  voiceCue?: VoiceNarrationCue;
+  /** Human-readable narration text (kept for tests & fallback) */
   ttsNarration?: string;
 }

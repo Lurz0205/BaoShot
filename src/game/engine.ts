@@ -21,17 +21,21 @@ import {
   pushFeed,
 } from './dialogue';
 
+import { RANK_STAKE_POINTS } from './economy';
+
 export interface CreateMatchOptions {
   matchId: string;
   channelId: string;
   guildId?: string;
   hostId: string;
   hostName: string;
+  hostRankTierId?: number;
+  hostRankPoints?: number;
   mode: GameMode;
-  invitedOpponent?: { id: string; name: string };
+  invitedOpponent?: { id: string; name: string; rankTierId?: number; rankPoints?: number };
   maxRounds?: 1 | 3;
   maxPlayers?: number; // 2..4 for multi
-  betAmount?: number;
+  isRanked?: boolean;
   enablePenalty?: boolean;
   rng?: () => number;
 }
@@ -215,7 +219,8 @@ export function createMatch(opts: CreateMatchOptions): GameState {
     opts.mode === 'multi'
       ? Math.min(4, Math.max(2, opts.maxPlayers ?? 4))
       : 2;
-  const betAmount = Math.max(0, Math.floor(opts.betAmount ?? 0));
+  const isRanked = opts.isRanked ?? true;
+  const rankStake = isRanked ? RANK_STAKE_POINTS : 0;
   const cfg = getRoundConfig(1, maxRounds, maxPlayers);
 
   const players: PlayerState[] = [];
@@ -228,6 +233,8 @@ export function createMatch(opts: CreateMatchOptions): GameState {
     isBot: false,
     ready: false,
     avatarSprite: SEAT_AVATARS[0],
+    rankTierId: opts.hostRankTierId ?? 1,
+    rankPoints: opts.hostRankPoints ?? 0,
     hp: cfg.maxHp,
     maxHp: cfg.maxHp,
     items: [],
@@ -245,6 +252,8 @@ export function createMatch(opts: CreateMatchOptions): GameState {
       isBot: true,
       ready: true, // Bot Dealer is already ready (1/2)
       avatarSprite: 'dealer_idle',
+      rankTierId: 8, // Chủ Sòng always holds Rank 8 badge!
+      rankPoints: 100,
       hp: cfg.maxHp,
       maxHp: cfg.maxHp,
       items: [],
@@ -261,6 +270,8 @@ export function createMatch(opts: CreateMatchOptions): GameState {
       isBot: false,
       ready: false,
       avatarSprite: SEAT_AVATARS[1],
+      rankTierId: opts.invitedOpponent?.rankTierId ?? 1,
+      rankPoints: opts.invitedOpponent?.rankPoints ?? 0,
       hp: cfg.maxHp,
       maxHp: cfg.maxHp,
       items: [],
@@ -279,6 +290,8 @@ export function createMatch(opts: CreateMatchOptions): GameState {
         isBot: false,
         ready: false,
         avatarSprite: SEAT_AVATARS[s % SEAT_AVATARS.length],
+        rankTierId: 1,
+        rankPoints: 0,
         hp: cfg.maxHp,
         maxHp: cfg.maxHp,
         items: [],
@@ -297,7 +310,7 @@ export function createMatch(opts: CreateMatchOptions): GameState {
         ? '1v1 PvP'
         : `Multiplayer (Tối đa ${maxPlayers} người)`;
   const roundTag = maxRounds === 1 ? 'Đấu 1 Hiệp Sinh Tử' : 'Best-of-3 (3 Hiệp)';
-  const betTag = betAmount > 0 ? ` — Cược ${betAmount.toLocaleString('vi-VN')} điểm/người` : '';
+  const rankTag = isRanked ? ` — ĐẤU RANK (±${rankStake} RP)` : ' — Đánh Thường';
 
   const now = Date.now();
   const state: GameState = {
@@ -309,7 +322,8 @@ export function createMatch(opts: CreateMatchOptions): GameState {
     round: 1,
     maxRounds,
     maxPlayers,
-    betAmount,
+    isRanked,
+    rankStake,
     enablePenalty: opts.enablePenalty ?? true,
     players,
     currentTurn: 0,
@@ -320,7 +334,7 @@ export function createMatch(opts: CreateMatchOptions): GameState {
     barrelSawed: false,
     pendingAdrenaline: false,
     feed: [
-      `Mở bàn ${modeTag} · ${roundTag}${betTag}.`,
+      `Mở bàn ${modeTag} · ${roundTag}${rankTag}.`,
       opts.mode === 'dealer'
         ? `Chủ Sòng đã sẵn sàng (1/2). ${opts.hostName} bấm [Nhập Tên & Sẵn Sàng] để khai hỏa!`
         : `Mỗi người bấm [Nhập Tên & Sẵn Sàng] — đủ người bàn tự xáo đạn khai hỏa!`,
@@ -413,6 +427,9 @@ function finalizeMatchStart(
     state,
     soundEffect: 'reload',
     soundDelayMs: 250,
+    voiceCue: {
+      clipId: pickRandom(['match_start_1', 'match_start_2'], rng),
+    },
     ttsNarration: pickTts(
       'matchStart',
       {
@@ -433,7 +450,8 @@ export function setPlayerNameAndReady(
   state: GameState,
   userId: string,
   rawName: string,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  rankInfo?: { tierId: number; points: number }
 ): ActionResult {
   if (state.phase !== 'lobby') {
     return { ok: false, error: 'Trận đấu đã bắt đầu hoặc kết thúc rồi!', state };
@@ -469,6 +487,10 @@ export function setPlayerNameAndReady(
 
   state.players[seat].name = cleanName;
   state.players[seat].ready = true;
+  if (rankInfo) {
+    state.players[seat].rankTierId = rankInfo.tierId;
+    state.players[seat].rankPoints = rankInfo.points;
+  }
   state.lastVisual = {
     kind: 'idle',
     actorSeat: seat,
@@ -583,7 +605,8 @@ function checkPostActionOutcome(
   lastVictimSeat: PlayerSeat | undefined,
   rng: () => number
 ): {
-  eventType: 'none' | 'finished' | 'next_round' | 'reload_rack';
+  eventType: 'none' | 'finish_match' | 'round_break' | 'reload_rack';
+  eliminatedSeat?: PlayerSeat;
   eliminatedName?: string;
   aliveLeft?: number;
 } {
@@ -597,59 +620,54 @@ function checkPostActionOutcome(
       lastVictimSeat !== undefined && lastVictimSeat !== roundWinnerSeat
         ? lastVictimSeat
         : state.players.find((p) => p.seat !== roundWinnerSeat)?.seat ?? 0;
-    const roundLoser = state.players[loserSeat];
 
     roundWinner.roundsWon += 1;
 
     const winsNeeded = Math.ceil(state.maxRounds / 2);
     if (roundWinner.roundsWon >= winsNeeded || state.round >= state.maxRounds) {
-      state.phase = 'finished';
-      state.winnerSeat = roundWinnerSeat;
-      state.loserSeat = loserSeat;
-      state.pendingTransition = undefined;
-      if (state.enablePenalty) {
-        state.penalty = pickRandom(PENALTY_POOL, rng);
-      }
-      const scoreSummary = state.players
-        .map((p) => `${p.name}:${p.roundsWon}`)
-        .join(' - ');
+      // Queue finish_match so the LETHAL SHOT GIF plays in full FIRST,
+      // then transitions cleanly into the Victory / Endgame menu!
+      state.pendingTransition = {
+        kind: 'finish_match',
+        nextRound: state.round,
+        roundWinnerSeat,
+        roundWinnerName: roundWinner.name,
+        loserSeat,
+        nextStarterSeat: roundWinnerSeat,
+      };
       state.feed = pushFeed(
         state.feed,
-        `[KẾT THÚC] ${roundWinner.name} giành chiến thắng chung cuộc (${scoreSummary})!`
+        `[CHÍ MẠNG] ${roundWinner.name} kết liễu trận đấu! Đang tổng kết...`
       );
-      state.lastVisual = {
-        ...state.lastVisual,
-        kind: 'victory',
-        actorSeat: roundWinnerSeat,
-        targetSeat: loserSeat,
-        seq: state.lastVisual.seq + 1,
-      };
-      return { eventType: 'finished' };
+      return { eventType: 'finish_match' };
     }
 
-    // Match continues -> Queue a dramatic Round Clear + Reload Shuffle transition!
-    // Do NOT overwrite lastVisual yet so the fatal shot GIF plays cleanly first!
+    // Match continues -> Queue a calm Round Break intermission screen AFTER the lethal shot GIF!
+    // Players will pause, see the round score, and press [Sẵn sàng Hiệp tiếp] when ready!
     state.pendingTransition = {
-      kind: 'next_round',
+      kind: 'round_break',
       nextRound: state.round + 1,
       roundWinnerSeat,
       roundWinnerName: roundWinner.name,
+      loserSeat,
       nextStarterSeat: loserSeat,
     };
     state.feed = pushFeed(
       state.feed,
-      `[HẾT HIỆP ${state.round}] ${roundWinner.name} thắng hiệp! Chuẩn bị sang Hiệp ${state.round + 1}...`
+      `[HẾT HIỆP ${state.round}] ${roundWinner.name} hạ gục đối thủ ăn hiệp ${state.round}!`
     );
-    return { eventType: 'next_round' };
+    return { eventType: 'round_break' };
   }
 
   // In Multiplayer (3-4 players), announce if the victim just got eliminated while >= 2 remain alive
+  let eliminatedSeat: PlayerSeat | undefined;
   let eliminatedName: string | undefined;
   if (
     lastVictimSeat !== undefined &&
     state.players[lastVictimSeat].hp <= 0 &&
     state.players.length > 2
   ) {
+    eliminatedSeat = lastVictimSeat;
     eliminatedName = state.players[lastVictimSeat].name;
     state.feed = pushFeed(
       state.feed,
@@ -666,22 +684,26 @@ function checkPostActionOutcome(
     };
     return {
       eventType: 'reload_rack',
+      eliminatedSeat,
       eliminatedName,
       aliveLeft: aliveSeats.length,
     };
   }
 
+  void rng;
   return {
     eventType: 'none',
+    eliminatedSeat,
     eliminatedName,
     aliveLeft: aliveSeats.length,
   };
 }
 
 /**
- * Executes a queued Rack Reload or Round Clear -> Next Round transition!
- * Called by session-manager AFTER the triggering shot/beer GIF + audio finish playing,
- * ensuring players ALWAYS see the full 28-frame Reload Shuffle or 32-frame Round Clear animation!
+ * Executes a queued transition AFTER the triggering shot/item GIF + audio finish playing:
+ * - `finish_match` -> opens Victory / Endgame screen (after the lethal shot GIF finishes!)
+ * - `round_break` -> pauses on Between-Rounds Ready-Up screen (so players aren't rushed into next round!)
+ * - `reload_rack` -> plays the 27-frame Reload Shuffle GIF + deals new items!
  */
 export function applyPendingTransition(
   state: GameState,
@@ -694,20 +716,71 @@ export function applyPendingTransition(
 
   state.pendingTransition = undefined;
 
-  if (pending.kind === 'next_round') {
-    state.round = pending.nextRound;
-    state.currentTurn = pending.nextStarterSeat;
-    startRoundRack(state, rng, true);
+  if (pending.kind === 'finish_match') {
+    const winSeat = pending.roundWinnerSeat ?? 0;
+    const loseSeat = pending.loserSeat ?? getOpponentSeat(winSeat, state);
+    const roundWinner = state.players[winSeat];
+    const roundLoser = state.players[loseSeat];
 
-    const starter = state.players[state.currentTurn].name;
-    const roundWinner = pending.roundWinnerName ?? state.players[0].name;
+    state.phase = 'finished';
+    state.winnerSeat = winSeat;
+    state.loserSeat = loseSeat;
+    if (state.enablePenalty) {
+      state.penalty = pickRandom(PENALTY_POOL, rng);
+    }
+
+    const scoreSummary = state.players
+      .map((p) => `${p.name}:${p.roundsWon}`)
+      .join(' - ');
     state.feed = pushFeed(
       state.feed,
-      `[HIỆP ${state.round}/${state.maxRounds}] Nạp ${state.rackLiveTotal} Đỏ / ${state.rackBlankTotal} Xanh + phát đồ mới! Lượt: ${starter}.`
+      `[KẾT THÚC] ${roundWinner.name} giành chiến thắng chung cuộc (${scoreSummary})!`
     );
     state.lastVisual = {
-      kind: 'round_clear',
-      actorSeat: state.currentTurn,
+      kind: 'victory',
+      actorSeat: winSeat,
+      targetSeat: loseSeat,
+      seq: state.lastVisual.seq + 1,
+    };
+    state.updatedAt = Date.now();
+
+    const penText = state.penalty
+      ? ` Hình phạt cho ${roundLoser?.name ?? 'kẻ thua'}: ${state.penalty.title}.`
+      : '';
+    const tts = `${pickTts('victory', { winner: roundWinner.name }, rng)}${penText}`;
+
+    return {
+      ok: true,
+      state,
+      triggerDealerTurn: false,
+      voiceCue: {
+        matchSentenceKey: `win:${winSeat}`,
+        fallbackText: tts,
+      },
+      ttsNarration: tts,
+    };
+  }
+
+  if (pending.kind === 'round_break') {
+    const winSeat = pending.roundWinnerSeat ?? 0;
+    const roundWinner = pending.roundWinnerName ?? state.players[winSeat].name;
+
+    state.phase = 'round_intermission';
+    state.intermissionWinnerName = roundWinner;
+    state.intermissionNextStarterSeat = pending.nextStarterSeat;
+
+    // Reset ready flags: Bots are auto-ready, humans click [Sẵn sàng Hiệp tiếp] at their own pace!
+    for (const p of state.players) {
+      p.ready = p.isBot;
+    }
+
+    state.feed = pushFeed(
+      state.feed,
+      `[NGHỈ GIỮA HIỆP] ${roundWinner} ăn Hiệp ${state.round}! Bấm [Sẵn Sàng Hiệp ${pending.nextRound}] để chiến tiếp.`
+    );
+    state.lastVisual = {
+      kind: 'round_break',
+      actorSeat: winSeat,
       roundWinnerName: roundWinner,
       seq: state.lastVisual.seq + 1,
     };
@@ -716,21 +789,12 @@ export function applyPendingTransition(
     return {
       ok: true,
       state,
-      triggerDealerTurn:
-        state.phase === 'playing' && state.players[state.currentTurn].isBot,
-      soundEffect: 'reload',
-      soundDelayMs: 650,
-      ttsNarration: pickTts(
-        'nextRound',
-        {
-          winner: roundWinner,
-          round: state.round,
-          live: state.rackLiveTotal,
-          blank: state.rackBlankTotal,
-          next: starter,
-        },
-        rng
-      ),
+      triggerDealerTurn: false,
+      voiceCue: {
+        matchSentenceKey: `roundwin:${winSeat}`,
+        clipId: pickRandom(['round_break_1', 'round_break_2'], rng),
+      },
+      ttsNarration: `${roundWinner} thắng hiệp ${state.round}! Mọi người bấm sẵn sàng để bước sang hiệp ${pending.nextRound}.`,
     };
   }
 
@@ -755,12 +819,99 @@ export function applyPendingTransition(
       state.phase === 'playing' && state.players[state.currentTurn].isBot,
     soundEffect: 'reload',
     soundDelayMs: 250,
+    voiceCue: {
+      clipId: pickRandom(['reload_1', 'reload_2', 'reload_3'], rng),
+    },
     ttsNarration: pickTts(
       'reloadRack',
       {
         live: state.rackLiveTotal,
         blank: state.rackBlankTotal,
         next: nextName,
+      },
+      rng
+    ),
+  };
+}
+
+/**
+ * Called during `round_intermission` when a seated player clicks [Sẵn sàng Hiệp tiếp].
+ * Once all players are ready, starts the next round with the full Round Clear + Reload Shuffle GIF!
+ */
+export function setPlayerReadyForNextRound(
+  state: GameState,
+  userId: string,
+  rng: () => number = Math.random
+): ActionResult {
+  if (state.phase !== 'round_intermission') {
+    return { ok: false, error: 'Hiện không phải giai đoạn nghỉ giữa hiệp!', state };
+  }
+  const seat = getPlayerSeatById(state, userId);
+  if (seat === null) {
+    return { ok: false, error: 'Bạn không phải người chơi trong bàn này!', state };
+  }
+
+  state.players[seat].ready = true;
+  const readyCount = getReadyCount(state);
+  const total = state.players.length;
+
+  if (readyCount < total) {
+    state.feed = pushFeed(
+      state.feed,
+      `[SẴN SÀNG HIỆP ${state.round + 1}: ${readyCount}/${total}] ${state.players[seat].name} đã sẵn sàng!`
+    );
+    state.lastVisual = {
+      kind: 'round_break',
+      actorSeat: seat,
+      roundWinnerName: state.intermissionWinnerName,
+      seq: state.lastVisual.seq + 1,
+    };
+    state.updatedAt = Date.now();
+    return { ok: true, state };
+  }
+
+  // Everyone is ready -> launch the Next Round with dramatic Round Clear + Reload Shuffle GIF!
+  const prevWinner = state.intermissionWinnerName ?? state.players[0].name;
+  const nextStarter = state.intermissionNextStarterSeat ?? 0;
+
+  state.phase = 'playing';
+  state.round += 1;
+  state.currentTurn = nextStarter;
+  state.intermissionWinnerName = undefined;
+  state.intermissionNextStarterSeat = undefined;
+  startRoundRack(state, rng, true);
+
+  const starterName = state.players[state.currentTurn].name;
+  state.feed = pushFeed(
+    state.feed,
+    `[HIỆP ${state.round}/${state.maxRounds}] Hồi full tim + nạp ${state.rackLiveTotal} Đỏ / ${state.rackBlankTotal} Xanh — Lượt: ${starterName}.`
+  );
+  state.lastVisual = {
+    kind: 'round_clear',
+    actorSeat: state.currentTurn,
+    roundWinnerName: prevWinner,
+    seq: state.lastVisual.seq + 1,
+  };
+  state.updatedAt = Date.now();
+
+  return {
+    ok: true,
+    state,
+    triggerDealerTurn:
+      state.phase === 'playing' && state.players[state.currentTurn].isBot,
+    soundEffect: 'reload',
+    soundDelayMs: 650,
+    voiceCue: {
+      clipId: pickRandom(['next_round_1', 'next_round_2'], rng),
+    },
+    ttsNarration: pickTts(
+      'nextRound',
+      {
+        winner: prevWinner,
+        round: state.round,
+        live: state.rackLiveTotal,
+        blank: state.rackBlankTotal,
+        next: starterName,
       },
       rng
     ),
@@ -889,17 +1040,34 @@ export function shootShotgun(
   const post = checkPostActionOutcome(state, targetSeat, rng);
   const queuedTransition = ((s: GameState) => s.pendingTransition)(state);
 
-  if (post.eventType === 'finished') {
-    const winName = state.players[state.winnerSeat ?? 0].name;
-    const loseName = state.players[state.loserSeat ?? 1]?.name ?? 'đối thủ';
-    const pen = state.penalty ? ` Hình phạt cho ${loseName}: ${state.penalty.title}.` : '';
-    ttsNarration = `${ttsNarration} ${pickTts('victory', { winner: winName }, rng)}${pen}`;
-  } else if (post.eventType === 'next_round') {
-    // Next-round TTS will fire during the dedicated Round Clear + Reload cutscene!
+  // Pick a crisp 0ms pre-baked clip for the shot impact (never splices a robotic name clip!)
+  let shotClipId: string;
+  if (shell === 'live') {
+    if (isSelf) {
+      shotClipId = pickRandom(['live_self_1', 'live_self_2'], rng);
+    } else if (wasSawed) {
+      shotClipId = pickRandom(['live_x2_1', 'live_x2_2', 'live_x2_3'], rng);
+    } else {
+      shotClipId = pickRandom(['live_hit_1', 'live_hit_2', 'live_hit_3', 'live_hit_4'], rng);
+    }
+  } else {
+    shotClipId = pickRandom(['blank_1', 'blank_2', 'blank_3', 'blank_4'], rng);
+  }
+
+  let voiceCue = { clipId: shotClipId } as { clipId?: string; matchSentenceKey?: string; fallbackText?: string };
+
+  if (post.eventType === 'finish_match') {
+    // Shot GIF plays first with impact clip; Victory voice plays when finish_match transition triggers!
+    ttsNarration = `${ttsNarration} Phát đạn chí mạng kết thúc trận đấu!`;
+  } else if (post.eventType === 'round_break') {
     const rw = queuedTransition?.roundWinnerName ?? actor.name;
     ttsNarration = `${ttsNarration} ${rw} đã hạ gục đối thủ kết thúc hiệp ${state.round}!`;
   } else {
-    if (post.eliminatedName && post.aliveLeft) {
+    if (post.eliminatedSeat !== undefined && post.eliminatedName && post.aliveLeft) {
+      voiceCue = {
+        matchSentenceKey: `elim:${post.eliminatedSeat}`,
+        clipId: shotClipId,
+      };
       ttsNarration = `${ttsNarration} ${pickTts(
         'eliminated',
         { victim: post.eliminatedName, alive: post.aliveLeft },
@@ -909,8 +1077,10 @@ export function shootShotgun(
     const turnRes = advanceTurn(state, rng);
     if (queuedTransition) {
       queuedTransition.nextStarterSeat = state.currentTurn;
-      // Reload rack TTS will play right during the dedicated Reload Shuffle GIF!
     } else if (turnRes.cuffedVictimName) {
+      voiceCue = {
+        clipId: pickRandom(['cuffed_skip_1', 'cuffed_skip_2'], rng),
+      };
       ttsNarration = `${ttsNarration} ${pickTts(
         'cuffedSkip',
         {
@@ -943,6 +1113,7 @@ export function shootShotgun(
     soundEffect: shell === 'live' ? 'live_shot' : 'blank_shot',
     // Synced precisely with the 13.3fps GIF aim phase (~600ms) so sound hits on muzzle blast / click!
     soundDelayMs: 600,
+    voiceCue,
     ttsNarration,
   };
 }
@@ -1290,16 +1461,21 @@ export function useItem(
   };
 
   const post = checkPostActionOutcome(state, possibleDeathSeat, rng);
-  if (post.eventType === 'finished') {
-    const winName = state.players[state.winnerSeat ?? 0].name;
-    ttsNarration = `${ttsNarration} ${pickTts('victory', { winner: winName }, rng)}`;
-  } else if (post.eventType === 'none' && possibleDeathSeat === actorSeat && actor.hp <= 0) {
+  const queuedItemTransition = ((s: GameState) => s.pendingTransition)(state);
+  if (post.eventType === 'none' && possibleDeathSeat === actorSeat && actor.hp <= 0) {
     // Actor died from expired meds in 3-4 player mode -> pass turn to next alive player
     advanceTurn(state, rng);
   }
 
+  const itemClipId =
+    itemId === 'expired_meds'
+      ? healDelta && healDelta < 0
+        ? 'item_expired_meds_poison'
+        : 'item_expired_meds_heal'
+      : `item_${itemId}`;
+
   state.updatedAt = Date.now();
-  const hasPendingTransition = Boolean(state.pendingTransition);
+  const hasPendingTransition = Boolean(queuedItemTransition);
   const triggerDealerTurn =
     !hasPendingTransition &&
     state.phase === 'playing' &&
@@ -1313,6 +1489,7 @@ export function useItem(
     hasPendingTransition,
     soundEffect,
     soundDelayMs,
+    voiceCue: { clipId: itemClipId },
     ttsNarration,
   };
 }

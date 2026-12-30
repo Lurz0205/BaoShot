@@ -336,6 +336,20 @@ export function loadSpriteLibrary(): SpriteLibrary {
     };
   }
 
+  // Also load any additional pixel art PNGs in assets/pixel/ (e.g. rank_1..8, rank_1_lg..8_lg)
+  for (const file of fs.readdirSync(baseDir)) {
+    if (!file.endsWith('.png')) continue;
+    const key = file.slice(0, -4);
+    if (library[key]) continue;
+    const pngBuf = fs.readFileSync(path.join(baseDir, file));
+    const parsed = PNG.sync.read(pngBuf);
+    library[key] = {
+      width: parsed.width,
+      height: parsed.height,
+      data: new Uint8Array(parsed.data),
+    };
+  }
+
   cachedLibrary = library;
   return library;
 }

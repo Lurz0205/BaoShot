@@ -1,51 +1,196 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const STARTING_POINTS = 1000;
-export const DAILY_BONUS_POINTS = 500;
-export const DAILY_COOLDOWN_MS = 24 * 60 * 60 * 1000;
-export const BAILOUT_POINTS = 300;
+export const STARTING_RANK_POINTS = 0;
+export const RANK_STAKE_POINTS = 2;
+
+export interface RankTier {
+  id: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+  code: string;
+  name: string;
+  shortName: string;
+  tagline: string;
+  minPoints: number;
+  nextPoints: number | null;
+  spriteKey: string;
+  largeSpriteKey: string;
+  emojiName: `px_rank_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8}`;
+  colorRgb: [number, number, number];
+}
+
+export const RANK_TIERS: readonly RankTier[] = [
+  {
+    id: 1,
+    code: 'SAT_RI',
+    name: 'Sắt Rỉ',
+    shortName: 'SẮT RỈ',
+    tagline: 'Tân binh mới cầm shotgun',
+    minPoints: 0,
+    nextPoints: 6,
+    spriteKey: 'rank_1',
+    largeSpriteKey: 'rank_1_lg',
+    emojiName: 'px_rank_1',
+    colorRgb: [186, 134, 96],
+  },
+  {
+    id: 2,
+    code: 'DONG_DEN',
+    name: 'Đồng Đen',
+    shortName: 'ĐỒNG ĐEN',
+    tagline: 'Tay súng quen mùi thuốc súng',
+    minPoints: 6,
+    nextPoints: 14,
+    spriteKey: 'rank_2',
+    largeSpriteKey: 'rank_2_lg',
+    emojiName: 'px_rank_2',
+    colorRgb: [232, 148, 68],
+  },
+  {
+    id: 3,
+    code: 'BAC_LANH',
+    name: 'Bạc Lạnh',
+    shortName: 'BẠC LẠNH',
+    tagline: 'Bóp cò không chớp mắt',
+    minPoints: 14,
+    nextPoints: 24,
+    spriteKey: 'rank_3',
+    largeSpriteKey: 'rank_3_lg',
+    emojiName: 'px_rank_3',
+    colorRgb: [194, 212, 232],
+  },
+  {
+    id: 4,
+    code: 'VANG_RONG',
+    name: 'Vàng Ròng',
+    shortName: 'VÀNG RÒNG',
+    tagline: 'Vua nòng đỏ khét tiếng',
+    minPoints: 24,
+    nextPoints: 36,
+    spriteKey: 'rank_4',
+    largeSpriteKey: 'rank_4_lg',
+    emojiName: 'px_rank_4',
+    colorRgb: [255, 208, 70],
+  },
+  {
+    id: 5,
+    code: 'BACH_KIM',
+    name: 'Bạch Kim',
+    shortName: 'BẠCH KIM',
+    tagline: 'Hộ vệ Neon tinh anh',
+    minPoints: 36,
+    nextPoints: 50,
+    spriteKey: 'rank_5',
+    largeSpriteKey: 'rank_5_lg',
+    emojiName: 'px_rank_5',
+    colorRgb: [46, 235, 255],
+  },
+  {
+    id: 6,
+    code: 'KIM_CUONG',
+    name: 'Kim Cương',
+    shortName: 'KIM CƯƠNG',
+    tagline: 'Tinh thể chết lạnh lẽo',
+    minPoints: 50,
+    nextPoints: 70,
+    spriteKey: 'rank_6',
+    largeSpriteKey: 'rank_6_lg',
+    emojiName: 'px_rank_6',
+    colorRgb: [134, 130, 255],
+  },
+  {
+    id: 7,
+    code: 'HAC_AM',
+    name: 'Hắc Ám',
+    shortName: 'HẮC ÁM',
+    tagline: 'Ác quỷ sòng cò quay',
+    minPoints: 70,
+    nextPoints: 100,
+    spriteKey: 'rank_7',
+    largeSpriteKey: 'rank_7_lg',
+    emojiName: 'px_rank_7',
+    colorRgb: [255, 58, 86],
+  },
+  {
+    id: 8,
+    code: 'CHU_SONG',
+    name: 'Chủ Sòng',
+    shortName: 'CHỦ SÒNG',
+    tagline: 'Huyền thoại tối thượng',
+    minPoints: 100,
+    nextPoints: null,
+    spriteKey: 'rank_8',
+    largeSpriteKey: 'rank_8_lg',
+    emojiName: 'px_rank_8',
+    colorRgb: [56, 255, 122],
+  },
+] as const;
+
+export function getRankTierForPoints(points: number): RankTier {
+  const safe = Math.max(0, Math.floor(points));
+  let matched = RANK_TIERS[0];
+  for (const tier of RANK_TIERS) {
+    if (safe >= tier.minPoints) {
+      matched = tier;
+    }
+  }
+  return matched;
+}
+
+export function getRankTierById(id: number): RankTier {
+  return RANK_TIERS[Math.max(0, Math.min(RANK_TIERS.length - 1, Math.round(id) - 1))];
+}
 
 export interface PlayerLedgerEntry {
   userId: string;
   name: string;
+  /** Ranked Points (RP) — fixed +-2 RP per Ranked match */
   points: number;
   wins: number;
   losses: number;
   matches: number;
   winStreak: number;
   bestStreak: number;
-  totalProfit: number;
-  lastDailyAt: number;
+  peakPoints: number;
 }
 
 interface EconomyFileSchema {
-  version: 1;
+  version: 2;
   guilds: Record<string, Record<string, PlayerLedgerEntry>>;
 }
 
-export interface MatchSettlementResult {
+export interface RankedSettlementResult {
+  isRanked: boolean;
+  stakePerPlayer: number;
+  potTotal: number;
   winnerId: string;
   winnerName: string;
   winnerGain: number;
   winnerBalance: number;
-  potTotal: number;
-  betAmount: number;
-  loserDeductions: Array<{ userId: string; name: string; lost: number; balance: number }>;
+  winnerOldTier: RankTier;
+  winnerNewTier: RankTier;
+  promoted: boolean;
+  loserChanges: Array<{
+    userId: string;
+    name: string;
+    lost: number;
+    balance: number;
+    oldTier: RankTier;
+    newTier: RankTier;
+    demoted: boolean;
+  }>;
 }
 
 /**
- * Lightweight atomic JSON economy & leaderboard store designed for Render Free Tier.
- * Zero heavy DB needed; persists to DATA_DIR/economy.json (defaults to ./data/economy.json)
- * and degrades gracefully to in-memory if filesystem is read-only.
+ * Lightweight atomic JSON Ranked Ladder store designed for Render Free Tier.
+ * Fixed 2 RP stake per Ranked match (Solo/PvP: +2/-2; Multi 3P: +4/-2; Multi 4P: +6/-2).
  */
 export class EconomyStore {
   private readonly filePath: string;
-  private data: EconomyFileSchema = { version: 1, guilds: {} };
+  private data: EconomyFileSchema = { version: 2, guilds: {} };
 
   constructor(filePath?: string) {
     const baseDir = process.env.DATA_DIR?.trim() || path.join(process.cwd(), 'data');
-    this.filePath = filePath ?? path.join(baseDir, 'economy.json');
+    this.filePath = filePath ?? path.join(baseDir, 'rank_ladder.json');
     this.load();
   }
 
@@ -63,10 +208,10 @@ export class EconomyStore {
       const raw = fs.readFileSync(this.filePath, 'utf8');
       const parsed = JSON.parse(raw) as Partial<EconomyFileSchema>;
       if (parsed && typeof parsed.guilds === 'object' && parsed.guilds) {
-        this.data = { version: 1, guilds: parsed.guilds };
+        this.data = { version: 2, guilds: parsed.guilds };
       }
     } catch (err) {
-      console.warn('[economy] Failed loading economy file, starting fresh:', err);
+      console.warn('[rank] Failed loading rank ladder file, starting fresh:', err);
     }
   }
 
@@ -78,7 +223,7 @@ export class EconomyStore {
       fs.writeFileSync(tmp, JSON.stringify(this.data, null, 2), 'utf8');
       fs.renameSync(tmp, this.filePath);
     } catch (err) {
-      console.warn('[economy] Failed persisting economy file (continuing in-memory):', err);
+      console.warn('[rank] Failed persisting rank ladder (continuing in-memory):', err);
     }
   }
 
@@ -89,14 +234,13 @@ export class EconomyStore {
       entry = {
         userId,
         name: name.trim().slice(0, 20) || 'Người Chơi',
-        points: STARTING_POINTS,
+        points: STARTING_RANK_POINTS,
         wins: 0,
         losses: 0,
         matches: 0,
         winStreak: 0,
         bestStreak: 0,
-        totalProfit: 0,
-        lastDailyAt: 0,
+        peakPoints: STARTING_RANK_POINTS,
       };
       map[userId] = entry;
       this.save();
@@ -110,108 +254,90 @@ export class EconomyStore {
     return entry;
   }
 
-  getBalance(guildId: string | undefined, userId: string, name = 'Người Chơi'): number {
+  getPlayerPoints(guildId: string | undefined, userId: string, name = 'Người Chơi'): number {
     return this.ensurePlayer(guildId, userId, name).points;
   }
 
-  canAfford(guildId: string | undefined, userId: string, amount: number, name = 'Người Chơi'): boolean {
-    if (amount <= 0) return true;
-    return this.ensurePlayer(guildId, userId, name).points >= amount;
-  }
-
-  claimDaily(
-    guildId: string | undefined,
-    userId: string,
-    name: string,
-    now = Date.now()
-  ): {
-    ok: boolean;
-    added: number;
-    balance: number;
-    remainingMs?: number;
-    isBailout?: boolean;
-  } {
-    const entry = this.ensurePlayer(guildId, userId, name);
-    const elapsed = now - entry.lastDailyAt;
-    if (entry.lastDailyAt > 0 && elapsed < DAILY_COOLDOWN_MS) {
-      // Allow emergency bailout if completely broke (< 50 pts)
-      if (entry.points < 50) {
-        entry.points += BAILOUT_POINTS;
-        this.save();
-        return {
-          ok: true,
-          added: BAILOUT_POINTS,
-          balance: entry.points,
-          isBailout: true,
-        };
-      }
-      return {
-        ok: false,
-        added: 0,
-        balance: entry.points,
-        remainingMs: DAILY_COOLDOWN_MS - elapsed,
-      };
-    }
-
-    entry.points += DAILY_BONUS_POINTS;
-    entry.lastDailyAt = now;
-    this.save();
-    return { ok: true, added: DAILY_BONUS_POINTS, balance: entry.points };
+  getPlayerTier(guildId: string | undefined, userId: string, name = 'Người Chơi'): RankTier {
+    return getRankTierForPoints(this.getPlayerPoints(guildId, userId, name));
   }
 
   /**
-   * Settles points, win/loss stats, and streaks when a match finishes.
-   * - If betAmount > 0:
-   *   - Solo vs Dealer: Dealer matches 1:1 (human win -> +betAmount net; human lose -> -betAmount).
-   *   - PvP / Multi: Each loser loses betAmount; winner gains betAmount * loserCount!
-   * - If betAmount === 0:
-   *   - Winner earns free rank points (+100 Solo / +150 PvP / +200 Multi) so leaderboard always climbs!
+   * Settles Ranked Points (RP) when a Ranked match finishes.
+   * Fixed 2 RP per player:
+   * - Solo vs Dealer: Human wins -> +2 RP; Human loses -> -2 RP (min 0).
+   * - PvP 1v1: Winner -> +2 RP; Loser -> -2 RP (min 0).
+   * - Multi 3-4P: Winner -> +(2 * losers.length) RP; Each loser -> -2 RP (min 0).
+   * Non-ranked (casual) matches do NOT alter RP or Rank Tier.
    */
-  settleMatch(params: {
+  settleRankedMatch(params: {
     guildId?: string;
     mode: 'dealer' | 'pvp' | 'multi';
-    betAmount: number;
+    isRanked: boolean;
     winner: { id: string; name: string; isBot: boolean };
     losers: Array<{ id: string; name: string; isBot: boolean }>;
-  }): MatchSettlementResult {
-    const { guildId, mode, betAmount, winner, losers } = params;
-    const bet = Math.max(0, Math.floor(betAmount));
-    const loserDeductions: MatchSettlementResult['loserDeductions'] = [];
+  }): RankedSettlementResult {
+    const { guildId, mode, isRanked, winner, losers } = params;
+    const stake = isRanked ? RANK_STAKE_POINTS : 0;
 
-    let collectedFromHumans = 0;
+    if (!isRanked) {
+      const fallbackTier = winner.isBot
+        ? RANK_TIERS[7]
+        : this.getPlayerTier(guildId, winner.id, winner.name);
+      return {
+        isRanked: false,
+        stakePerPlayer: 0,
+        potTotal: 0,
+        winnerId: winner.id,
+        winnerName: winner.name,
+        winnerGain: 0,
+        winnerBalance: winner.isBot ? 0 : this.getPlayerPoints(guildId, winner.id, winner.name),
+        winnerOldTier: fallbackTier,
+        winnerNewTier: fallbackTier,
+        promoted: false,
+        loserChanges: [],
+      };
+    }
+
+    const loserChanges: RankedSettlementResult['loserChanges'] = [];
 
     for (const loser of losers) {
       if (loser.isBot) continue;
       const entry = this.ensurePlayer(guildId, loser.id, loser.name);
-      const actualLoss = Math.min(entry.points, bet);
-      entry.points -= actualLoss;
+      const oldTier = getRankTierForPoints(entry.points);
+      const actualLoss = Math.min(entry.points, stake);
+      entry.points = Math.max(0, entry.points - stake);
       entry.losses += 1;
       entry.matches += 1;
       entry.winStreak = 0;
-      entry.totalProfit -= actualLoss;
-      collectedFromHumans += actualLoss;
-      loserDeductions.push({
+      const newTier = getRankTierForPoints(entry.points);
+      loserChanges.push({
         userId: loser.id,
         name: entry.name,
         lost: actualLoss,
         balance: entry.points,
+        oldTier,
+        newTier,
+        demoted: newTier.id < oldTier.id,
       });
     }
 
-    const freeRankReward = mode === 'multi' ? 200 : mode === 'pvp' ? 150 : 100;
-    let winnerGain = 0;
+    const totalOpponents = Math.max(1, losers.length);
+    const winnerGain = winner.isBot
+      ? 0
+      : mode === 'dealer'
+        ? stake
+        : stake * totalOpponents;
+    const potTotal = stake * (1 + totalOpponents);
+
     let winnerBalance = 0;
-    const potTotal =
-      bet > 0 ? bet * (1 + losers.length) : freeRankReward;
+    let winnerOldTier: RankTier = RANK_TIERS[7];
+    let winnerNewTier: RankTier = RANK_TIERS[7];
+    let promoted = false;
 
     if (!winner.isBot) {
       const winEntry = this.ensurePlayer(guildId, winner.id, winner.name);
-      if (bet > 0) {
-        // Solo: Dealer matches human's bet 1:1. PvP/Multi: winner collects all losers' stakes!
-        winnerGain = mode === 'dealer' ? bet : collectedFromHumans;
-      } else {
-        winnerGain = freeRankReward;
-      }
+      winnerOldTier = getRankTierForPoints(winEntry.points);
       winEntry.points += winnerGain;
       winEntry.wins += 1;
       winEntry.matches += 1;
@@ -219,20 +345,28 @@ export class EconomyStore {
       if (winEntry.winStreak > winEntry.bestStreak) {
         winEntry.bestStreak = winEntry.winStreak;
       }
-      winEntry.totalProfit += winnerGain;
+      if (winEntry.points > winEntry.peakPoints) {
+        winEntry.peakPoints = winEntry.points;
+      }
       winnerBalance = winEntry.points;
+      winnerNewTier = getRankTierForPoints(winEntry.points);
+      promoted = winnerNewTier.id > winnerOldTier.id;
     }
 
     this.save();
 
     return {
+      isRanked: true,
+      stakePerPlayer: stake,
+      potTotal,
       winnerId: winner.id,
       winnerName: winner.name,
       winnerGain,
       winnerBalance,
-      potTotal,
-      betAmount: bet,
-      loserDeductions,
+      winnerOldTier,
+      winnerNewTier,
+      promoted,
+      loserChanges,
     };
   }
 
@@ -250,7 +384,7 @@ export class EconomyStore {
   getPlayerRank(
     guildId: string | undefined,
     userId: string
-  ): { rank: number; totalPlayers: number; entry?: PlayerLedgerEntry } {
+  ): { rank: number; totalPlayers: number; entry?: PlayerLedgerEntry; tier: RankTier } {
     const map = this.getGuildMap(guildId);
     const sorted = Object.values(map).sort((a, b) => {
       if (b.points !== a.points) return b.points - a.points;
@@ -258,10 +392,12 @@ export class EconomyStore {
       return b.bestStreak - a.bestStreak;
     });
     const idx = sorted.findIndex((e) => e.userId === userId);
+    const entry = idx === -1 ? undefined : sorted[idx];
     return {
       rank: idx === -1 ? 0 : idx + 1,
       totalPlayers: sorted.length,
-      entry: idx === -1 ? undefined : sorted[idx],
+      entry,
+      tier: getRankTierForPoints(entry?.points ?? 0),
     };
   }
 }

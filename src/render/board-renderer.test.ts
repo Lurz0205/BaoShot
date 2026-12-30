@@ -7,6 +7,7 @@ import {
   applyPendingTransition,
   createMatch,
   setPlayerNameAndReady,
+  setPlayerReadyForNextRound,
   shootShotgun,
   useItem,
 } from '../game/engine';
@@ -14,30 +15,35 @@ import {
   renderGameBoard,
   renderLeaderboardCard,
   renderPrivateIntelCard,
+  renderRankProfileCard,
 } from './board-renderer';
 import { loadSpriteLibrary } from './surface';
 import {
   buildLeaderboardPayload,
   buildPrivateIntelPayload,
+  buildRankProfilePayload,
   buildReadyNameModal,
   buildSingleBoardPayload,
   formatNewestFirstFeed,
 } from '../bot/board-payload';
 import { _setSyncedEmojisForTest } from '../bot/pixel-emojis';
+import { VoiceSfxManager } from '../bot/voice-sfx';
 import { createHealthServer } from '../health';
 
 function assertGifPlayback(
   media: ReturnType<typeof renderGameBoard>,
   label: string,
   expectedLoops: boolean,
-  minFrames = 14
+  minFrames = 12
 ) {
   assert.equal(media.isAnimated, true, `${label} must be animated`);
   assert.equal(media.loops, expectedLoops, `${label} loops flag mismatch`);
+  assert.equal(media.width, 640, `${label} must be 640px wide`);
+  assert.equal(media.height, 400, `${label} must be 400px tall (16:10 enlarged board)`);
   assert.equal(media.buffer.subarray(0, 6).toString('ascii'), 'GIF89a', `${label} must be GIF89a`);
   assert.ok(media.fps >= 12, `${label} must be >= 12fps, got ${media.fps}`);
   assert.ok(media.frameCount >= minFrames, `${label} must have >= ${minFrames} frames`);
-  assert.ok(media.durationMs >= 1000, `${label} must report positive durationMs`);
+  assert.ok(media.durationMs >= 900, `${label} must report positive durationMs`);
 
   const hasNetscape = media.buffer.indexOf(Buffer.from('NETSCAPE2.0')) !== -1;
   assert.equal(
@@ -49,28 +55,40 @@ function assertGifPlayback(
   );
 }
 
-test('Sprite library loads all 52 crisp pixel art PNG assets + 28 pixel emoji PNGs + 3 OggOpus audio files', () => {
+test('Sprite library loads 68+ pixel art sprites (incl. 8 rank badges), 36 pixel emoji PNGs, 3 SFX + 35 zero-lag TTS OggOpus clips', () => {
   const sprites = loadSpriteLibrary();
   const keys = Object.keys(sprites);
-  assert.ok(keys.length >= 50, `Expected >= 50 sprites, got ${keys.length}`);
+  assert.ok(keys.length >= 66, `Expected >= 66 sprites, got ${keys.length}`);
+  for (let i = 1; i <= 8; i++) {
+    assert.ok(sprites[`rank_${i}`], `Missing rank_${i} sprite`);
+    assert.ok(sprites[`rank_${i}_lg`], `Missing rank_${i}_lg sprite`);
+  }
 
   const emojiManifest = JSON.parse(
     fs.readFileSync(path.join(process.cwd(), 'assets/pixel/emojis/manifest.json'), 'utf8')
   ) as string[];
-  assert.equal(emojiManifest.length, 28);
+  assert.equal(emojiManifest.length, 36);
 
   for (const audioFile of ['live_shot.ogg', 'blank_shot.ogg', 'reload.ogg']) {
     const buf = fs.readFileSync(path.join(process.cwd(), 'assets/audio', audioFile));
     assert.equal(buf.subarray(0, 4).toString('ascii'), 'OggS', `${audioFile} must be valid Ogg/Opus`);
   }
+
+  const voice = new VoiceSfxManager();
+  assert.ok(
+    voice.getLoadedStaticClipCount() >= 35,
+    `Expected >= 35 pre-baked TTS Ogg/Opus clips, got ${voice.getLoadedStaticClipCount()}`
+  );
 });
 
-test('Play-once GIFs (reload, round_clear, fire_live, fire_blank, item_use) vs looping GIFs (lobby, victory) all render >= 12fps', () => {
+test('Play-once GIFs (reload, round_clear, fire_live, fire_blank, item_use) vs looping GIFs (lobby, round_intermission, victory) render 640x400 >= 12fps', () => {
   const state = createMatch({
     matchId: 'render1',
     channelId: 'ch1',
     hostId: 'u1',
     hostName: 'Quân',
+    hostRankTierId: 4,
+    hostRankPoints: 28,
     mode: 'dealer',
     rng: () => 0.4,
   });
@@ -84,17 +102,24 @@ test('Play-once GIFs (reload, round_clear, fire_live, fire_blank, item_use) vs l
   const reloadMedia = renderGameBoard(state);
   assertGifPlayback(reloadMedia, 'reload_shuffle', false, 24);
 
-  // Fire Live plays ONCE
+  // Fire Live (lethal!) plays ONCE BEFORE round break!
   state.currentTurn = 0;
   state.players[1].hp = 1;
   state.chamber = ['live', 'blank'];
   const shotLive = shootShotgun(state, 'u1', 'opponent', () => 0.4);
   assert.equal(shotLive.hasPendingTransition, true);
+  assert.equal(state.pendingTransition?.kind, 'round_break');
   const fireLiveMedia = renderGameBoard(state);
   assertGifPlayback(fireLiveMedia, 'fire_live', false, 20);
 
-  // Round Clear + Reload Cutscene plays ONCE (35 frames!)
+  // Between-Rounds Ready-Up Intermission LOOPS calmly while waiting!
   applyPendingTransition(state, () => 0.4);
+  assert.equal(state.phase, 'round_intermission');
+  const intermissionMedia = renderGameBoard(state);
+  assertGifPlayback(intermissionMedia, 'round_intermission', true, 12);
+
+  // Human clicks Ready -> Round Clear + Reload Cutscene plays ONCE (35 frames!)
+  setPlayerReadyForNextRound(state, 'u1', () => 0.4);
   const roundClearMedia = renderGameBoard(state);
   assertGifPlayback(roundClearMedia, 'round_clear', false, 30);
 
@@ -125,7 +150,7 @@ test('Play-once GIFs (reload, round_clear, fire_live, fire_blank, item_use) vs l
   assertGifPlayback(victoryMedia, 'victory', true, 14);
 });
 
-test('4-Player Multiplayer board, Autoplay GIF reminder, Leaderboard PNG card, and custom pixel emojis', () => {
+test('Enlarged direct-attachment board (embeds: []), 4P Multi, Rank Profile Card, Leaderboard Card, and Autoplay GIF reminder', () => {
   const formatted = formatNewestFirstFeed(['Sự kiện 1', 'Sự kiện 2', 'Sự kiện 3']);
   assert.equal(formatted.split('\n')[0], '**▸ Sự kiện 3**');
 
@@ -146,27 +171,33 @@ test('4-Player Multiplayer board, Autoplay GIF reminder, Leaderboard PNG card, a
     px_join: '121',
     px_alert: '122',
     px_crown: '123',
+    px_rank_1: '201',
+    px_rank_4: '204',
+    px_rank_8: '208',
   });
 
-  // 4-player Multi lobby includes Autoplay GIF accessibility reminder!
+  // 4-player Multi lobby uses direct attachment (embeds: []) & includes Autoplay GIF reminder!
   const multi = createMatch({
     matchId: 'm4p',
     channelId: 'ch1',
     hostId: 'u1',
     hostName: 'An',
+    hostRankTierId: 4,
+    hostRankPoints: 26,
     mode: 'multi',
     maxPlayers: 4,
-    betAmount: 500,
+    isRanked: true,
     rng: () => 0.4,
   });
   const lobbyPayload = buildSingleBoardPayload(multi);
-  const lobbyDesc = lobbyPayload.embeds[0].data.description ?? '';
+  assert.equal(lobbyPayload.embeds.length, 0, 'Board uses embeds: [] so Discord renders it full-width!');
+  assert.equal(lobbyPayload.files.length, 1);
   assert.ok(
-    lobbyDesc.includes('Tự động phát ảnh GIF'),
+    lobbyPayload.content.includes('Tự động phát ảnh GIF'),
     'Lobby must remind players to enable Autoplay GIF in Discord Accessibility settings'
   );
 
-  // Fill all 4 seats & render 4-player board
+  // Fill all 4 seats & verify 4-player combat payload
   setPlayerNameAndReady(multi, 'u1', 'An', () => 0.4);
   setPlayerNameAndReady(multi, 'u2', 'Bình', () => 0.4);
   setPlayerNameAndReady(multi, 'u3', 'Châu', () => 0.4);
@@ -174,35 +205,52 @@ test('4-Player Multiplayer board, Autoplay GIF reminder, Leaderboard PNG card, a
   assert.equal(multi.phase, 'playing');
 
   const multiPayload = buildSingleBoardPayload(multi);
-  assert.equal(multiPayload.embeds[0].data.fields?.length, 4);
+  assert.equal(multiPayload.embeds.length, 0);
+  assert.ok(multiPayload.content.includes('An') && multiPayload.content.includes('Dũng'));
 
-  // Leaderboard pixel art PNG card
-  const lbMedia = renderLeaderboardCard(
-    [
-      {
-        userId: 'u1',
-        name: 'Sát Thủ An',
-        points: 2450,
-        wins: 8,
-        losses: 2,
-        matches: 10,
-        winStreak: 4,
-        bestStreak: 5,
-        totalProfit: 1450,
-        lastDailyAt: 0,
-      },
-    ],
-    'PHÒNG CALL'
-  );
+  // Leaderboard pixel art PNG card (640x400)
+  const sampleEntry = {
+    userId: 'u1',
+    name: 'Sát Thủ An',
+    points: 56,
+    wins: 18,
+    losses: 4,
+    matches: 22,
+    winStreak: 5,
+    bestStreak: 7,
+    peakPoints: 60,
+  };
+  const lbMedia = renderLeaderboardCard([sampleEntry], 'PHÒNG CALL');
+  assert.equal(lbMedia.width, 640);
+  assert.equal(lbMedia.height, 400);
   assert.deepEqual(Array.from(lbMedia.buffer.subarray(0, 4)), [0x89, 0x50, 0x4e, 0x47]);
 
   const lbPayload = buildLeaderboardPayload({
-    entries: [],
+    entries: [sampleEntry],
     serverName: 'TEST',
-    callerRank: { rank: 0, totalPlayers: 0 },
-    callerBalance: 1000,
+    callerRank: { rank: 1, totalPlayers: 1, entry: sampleEntry },
+    callerPoints: 56,
   });
+  assert.equal(lbPayload.embeds.length, 0);
   assert.equal(lbPayload.files.length, 1);
+
+  // Rank Profile + 8-Tier Ladder PNG card (640x400)
+  const rankMedia = renderRankProfileCard({
+    playerName: sampleEntry.name,
+    entry: sampleEntry,
+    serverRank: 1,
+    totalPlayers: 12,
+  });
+  assert.equal(rankMedia.width, 640);
+  assert.equal(rankMedia.height, 400);
+  assert.deepEqual(Array.from(rankMedia.buffer.subarray(0, 4)), [0x89, 0x50, 0x4e, 0x47]);
+
+  const rankPayload = buildRankProfilePayload({
+    entry: sampleEntry,
+    serverRank: { rank: 1, totalPlayers: 12 },
+  });
+  assert.equal(rankPayload.embeds.length, 0);
+  assert.equal(rankPayload.files.length, 1);
 
   const intelPayload = buildPrivateIntelPayload({
     recipientId: 'u1',

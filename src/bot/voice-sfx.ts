@@ -17,12 +17,16 @@ import {
   type VoiceConnection,
 } from '@discordjs/voice';
 import type { VoiceBasedChannel } from 'discord.js';
+import type { VoiceNarrationCue } from '../game/types';
 
 export type SoundEffectKind = 'live_shot' | 'blank_shot' | 'reload';
 
 export interface SyncedAudioCue {
   sfx?: SoundEffectKind;
   delayMs?: number;
+  matchId?: string;
+  voiceCue?: VoiceNarrationCue;
+  /** Optional raw fallback TTS if no structured voiceCue is given */
   tts?: string;
 }
 
@@ -33,8 +37,8 @@ const AUDIO_FILES: Record<SoundEffectKind, string> = {
 };
 
 type QueuedAudioItem =
-  | { type: 'sfx'; kind: SoundEffectKind }
-  | { type: 'tts'; text: string };
+  | { type: 'buffer'; ogg: Buffer; label: string }
+  | { type: 'tts_dynamic'; text: string };
 
 interface GuildVoiceState {
   connection: VoiceConnection;
@@ -47,7 +51,7 @@ interface GuildVoiceState {
   idleWaiters: Set<() => void>;
 }
 
-const TTS_CACHE_MAX = 30;
+const TTS_CACHE_MAX = 24;
 
 /**
  * Normalizes narration text and splits into Google Translate TTS-safe chunks (<= maxLen chars).
@@ -106,9 +110,6 @@ export function splitTtsChunks(rawText: string, maxLen = 175): string[] {
   return chunks;
 }
 
-/**
- * Fetches Vietnamese speech MP3 from Google Translate TTS endpoint.
- */
 async function fetchGoogleTtsMp3(chunk: string): Promise<Buffer> {
   const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(
     chunk
@@ -135,8 +136,8 @@ async function fetchGoogleTtsMp3(chunk: string): Promise<Buffer> {
 }
 
 /**
- * Converts MP3 buffer to 48kHz stereo Ogg/Opus via bundled ffmpeg-static so Discord
- * streams it directly with StreamType.OggOpus (minimal RAM, zero native compilation).
+ * Converts MP3 buffer to 48kHz stereo Ogg/Opus (matching our pre-baked bank's exact
+ * `atempo=1.08` crisp cadence so live/pre-warmed sentences blend seamlessly with pre-baked clips!).
  */
 function transcodeMp3ToOggOpus(mp3Buffer: Buffer): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -151,6 +152,8 @@ function transcodeMp3ToOggOpus(mp3Buffer: Buffer): Promise<Buffer> {
         'mp3',
         '-i',
         'pipe:0',
+        '-filter:a',
+        'atempo=1.08',
         '-ar',
         '48000',
         '-ac',
@@ -158,7 +161,7 @@ function transcodeMp3ToOggOpus(mp3Buffer: Buffer): Promise<Buffer> {
         '-c:a',
         'libopus',
         '-b:a',
-        '48k',
+        '40k',
         '-f',
         'ogg',
         'pipe:1',
@@ -176,7 +179,7 @@ function transcodeMp3ToOggOpus(mp3Buffer: Buffer): Promise<Buffer> {
         child.kill('SIGKILL');
         reject(new Error('ffmpeg TTS transcode timeout'));
       }
-    }, 5000);
+    }, 5500);
 
     child.stdout.on('data', (d: Buffer) => outChunks.push(d));
     child.stderr.on('data', (d: Buffer) => errChunks.push(d));
@@ -209,19 +212,50 @@ function transcodeMp3ToOggOpus(mp3Buffer: Buffer): Promise<Buffer> {
 }
 
 /**
- * Lightweight Discord Voice SFX + Vietnamese TTS Narrator optimized for Render Free Tier.
- * - Pre-encoded 48kHz Ogg/Opus gunshot & reload SFX stream directly with zero CPU overhead.
- * - Vietnamese TTS via Google Translate API -> cached 48kHz Ogg/Opus (LRU 30 phrases, <400KB RAM).
- * - Synced delay scheduling guarantees gunshot SFX fires right on the GIF muzzle flash frame,
- *   followed sequentially by Vietnamese commentary without ever cutting each other off.
+ * Zero-Lag Discord Voice SFX + Natural Vietnamese Voice Bank (Render Free Tier optimized):
+ * 1) Pre-loads all 3 SFX + 35 pre-baked Vietnamese 48kHz Ogg/Opus voice clips into RAM (<750KB total)
+ *    -> 0ms latency, ZERO network RTT, ZERO ffmpeg CPU spikes during combat!
+ * 2) Per-Match Complete Natural Sentence Pre-Warming (`warmMatchVoices`):
+ *    Synthesizes whole fluent Vietnamese sentences containing the players' chosen names
+ *    ("Chúc mừng Minh Khôi đã giành chiến thắng chung cuộc!") once per match in the background,
+ *    NEVER splicing isolated name clips onto verbs, and frees them immediately when the match ends.
  */
 export class VoiceSfxManager {
   private readonly guilds = new Map<string, GuildVoiceState>();
+  private readonly sfxBank = new Map<SoundEffectKind, Buffer>();
+  private readonly staticClipBank = new Map<string, Buffer>();
+  private readonly matchVoiceBanks = new Map<string, Map<string, Buffer>>();
   private readonly ttsOggCache = new Map<string, Buffer>();
   private readonly inflightTts = new Map<string, Promise<Buffer | null>>();
+  private banksLoaded = false;
 
-  private getAudioPath(kind: SoundEffectKind): string {
-    return path.join(process.cwd(), 'assets/audio', AUDIO_FILES[kind]);
+  private ensureBanksLoaded(): void {
+    if (this.banksLoaded) return;
+    this.banksLoaded = true;
+
+    const audioDir = path.join(process.cwd(), 'assets/audio');
+    for (const [kind, filename] of Object.entries(AUDIO_FILES) as Array<
+      [SoundEffectKind, string]
+    >) {
+      const p = path.join(audioDir, filename);
+      if (fs.existsSync(p)) {
+        this.sfxBank.set(kind, fs.readFileSync(p));
+      }
+    }
+
+    const ttsDir = path.join(audioDir, 'tts');
+    if (fs.existsSync(ttsDir)) {
+      for (const file of fs.readdirSync(ttsDir)) {
+        if (!file.endsWith('.ogg')) continue;
+        const id = file.slice(0, -4);
+        this.staticClipBank.set(id, fs.readFileSync(path.join(ttsDir, file)));
+      }
+    }
+  }
+
+  getLoadedStaticClipCount(): number {
+    this.ensureBanksLoaded();
+    return this.staticClipBank.size;
   }
 
   isConnected(guildId?: string): boolean {
@@ -234,7 +268,66 @@ export class VoiceSfxManager {
     return this.guilds.get(guildId)?.channelName ?? null;
   }
 
+  /**
+   * Background-warms a tiny set of COMPLETE, natural Vietnamese sentences with player names
+   * once players have entered their names and started the match (e.g. round winner, match victory,
+   * multi elimination). Deleted automatically via `clearMatchVoices(matchId)` when match ends!
+   */
+  warmMatchVoices(
+    matchId: string,
+    guildId: string | undefined,
+    players: Array<{ seat: number; name: string; id: string }>,
+    isMulti: boolean
+  ): void {
+    if (!guildId || !this.guilds.has(guildId)) return;
+    this.ensureBanksLoaded();
+
+    const bank = new Map<string, Buffer>();
+    this.matchVoiceBanks.set(matchId, bank);
+
+    const active = players.filter((p) => Boolean(p.id));
+    const jobs: Array<{ key: string; sentence: string }> = [];
+
+    for (const p of active) {
+      const cleanName = p.name.replace(/[^\p{L}\p{N}\s]/gu, '').trim() || 'người chơi';
+      jobs.push({
+        key: `win:${p.seat}`,
+        sentence: `Chúc mừng ${cleanName} đã giành chiến thắng chung cuộc!`,
+      });
+      jobs.push({
+        key: `roundwin:${p.seat}`,
+        sentence: `${cleanName} đã hạ gục đối thủ giành chiến thắng hiệp này!`,
+      });
+      if (isMulti) {
+        jobs.push({
+          key: `elim:${p.seat}`,
+          sentence: `${cleanName} đã bị loại khỏi bàn đấu!`,
+        });
+      }
+    }
+
+    // Synthesize sequentially with polite spacing so CPU & Google TTS stay super smooth
+    void (async () => {
+      for (const job of jobs) {
+        // Stop warming if match was already closed/cleared
+        if (!this.matchVoiceBanks.has(matchId)) return;
+        if (!this.guilds.has(guildId)) return;
+        const ogg = await this.getOrSynthesizeTtsOgg(job.sentence);
+        if (ogg && this.matchVoiceBanks.has(matchId)) {
+          bank.set(job.key, ogg);
+        }
+        await new Promise((r) => setTimeout(r, 180));
+      }
+    })();
+  }
+
+  /** Frees all per-match synthesized voice buffers immediately when a match closes or finishes. */
+  clearMatchVoices(matchId: string): void {
+    this.matchVoiceBanks.delete(matchId);
+  }
+
   async joinChannel(channel: VoiceBasedChannel): Promise<{ ok: boolean; error?: string }> {
+    this.ensureBanksLoaded();
     const guildId = channel.guild.id;
 
     const existing = this.guilds.get(guildId);
@@ -322,12 +415,29 @@ export class VoiceSfxManager {
   }
 
   /**
-   * Warms the Vietnamese TTS Ogg/Opus cache in the background while Discord uploads the GIF,
-   * so narration starts with zero lag the moment the gunshot SFX finishes!
+   * Only prefetches dynamic text when it is NOT already satisfied by our 0ms pre-baked bank
+   * or pre-warmed per-match sentence bank.
    */
-  prefetchTts(guildId: string | undefined, text: string | undefined): void {
-    if (!guildId || !text || !this.guilds.has(guildId)) return;
-    const chunks = splitTtsChunks(text);
+  prefetchTts(
+    guildId: string | undefined,
+    text: string | undefined,
+    matchId?: string,
+    voiceCue?: VoiceNarrationCue
+  ): void {
+    if (!guildId || !this.guilds.has(guildId)) return;
+    this.ensureBanksLoaded();
+
+    if (voiceCue?.clipId && this.staticClipBank.has(voiceCue.clipId)) {
+      if (!voiceCue.matchSentenceKey) return;
+    }
+    if (voiceCue?.matchSentenceKey && matchId) {
+      const bank = this.matchVoiceBanks.get(matchId);
+      if (bank?.has(voiceCue.matchSentenceKey)) return;
+    }
+
+    const fallback = voiceCue?.fallbackText ?? text;
+    if (!fallback) return;
+    const chunks = splitTtsChunks(fallback);
     for (const chunk of chunks) {
       void this.getOrSynthesizeTtsOgg(chunk);
     }
@@ -336,7 +446,6 @@ export class VoiceSfxManager {
   private async getOrSynthesizeTtsOgg(chunk: string): Promise<Buffer | null> {
     const cached = this.ttsOggCache.get(chunk);
     if (cached) {
-      // LRU refresh
       this.ttsOggCache.delete(chunk);
       this.ttsOggCache.set(chunk, cached);
       return cached;
@@ -371,22 +480,25 @@ export class VoiceSfxManager {
   }
 
   /**
-   * Schedules SFX + Vietnamese TTS narration synced to the board GIF animation.
-   * Call this strictly AFTER Discord confirms the message update/edit so `delayMs`
-   * lines up with the GIF's aim-to-fire frame!
+   * Schedules SFX + zero-lag Vietnamese narration synced to the board GIF animation.
    */
   scheduleSyncedAudio(guildId: string | undefined, cue: SyncedAudioCue): boolean {
     if (!guildId) return false;
     const state = this.guilds.get(guildId);
     if (!state) return false;
+    this.ensureBanksLoaded();
 
     const hasSfx = Boolean(cue.sfx);
-    const hasTts = Boolean(cue.tts && cue.tts.trim().length > 0);
-    if (!hasSfx && !hasTts) return false;
+    const hasVoice = Boolean(
+      cue.voiceCue?.clipId ||
+        cue.voiceCue?.matchSentenceKey ||
+        cue.voiceCue?.fallbackText ||
+        (cue.tts && cue.tts.trim().length > 0)
+    );
+    if (!hasSfx && !hasVoice) return false;
 
-    // Immediately prefetch TTS during delayMs so narration is ready right after the gunshot
-    if (hasTts && cue.tts) {
-      this.prefetchTts(guildId, cue.tts);
+    if (hasVoice) {
+      this.prefetchTts(guildId, cue.tts, cue.matchId, cue.voiceCue);
     }
 
     const delay = Math.max(0, Math.round(cue.delayMs ?? 0));
@@ -395,8 +507,6 @@ export class VoiceSfxManager {
       const liveState = this.guilds.get(guildId);
       if (!liveState) return;
 
-      // Keep queue fresh: if a new action arrives while old commentary is still playing,
-      // clear stale queued items and let the new gunshot fire crisply on beat!
       if (hasSfx) {
         liveState.queue.length = 0;
         if (liveState.player.state.status === AudioPlayerStatus.Playing) {
@@ -408,12 +518,46 @@ export class VoiceSfxManager {
       }
 
       if (cue.sfx) {
-        liveState.queue.push({ type: 'sfx', kind: cue.sfx });
+        const sfxBuf = this.sfxBank.get(cue.sfx);
+        if (sfxBuf) {
+          liveState.queue.push({ type: 'buffer', ogg: sfxBuf, label: `sfx:${cue.sfx}` });
+        }
       }
-      if (cue.tts) {
-        const chunks = splitTtsChunks(cue.tts);
-        for (const chunk of chunks) {
-          liveState.queue.push({ type: 'tts', text: chunk });
+
+      // Resolve structured zero-lag VoiceCue first!
+      const vc = cue.voiceCue;
+      let queuedAnyVoice = false;
+
+      if (vc?.matchSentenceKey && cue.matchId) {
+        const matchBuf = this.matchVoiceBanks.get(cue.matchId)?.get(vc.matchSentenceKey);
+        if (matchBuf) {
+          liveState.queue.push({
+            type: 'buffer',
+            ogg: matchBuf,
+            label: `match:${vc.matchSentenceKey}`,
+          });
+          queuedAnyVoice = true;
+        }
+      }
+
+      if (!queuedAnyVoice && vc?.clipId) {
+        const clipBuf = this.staticClipBank.get(vc.clipId);
+        if (clipBuf) {
+          liveState.queue.push({
+            type: 'buffer',
+            ogg: clipBuf,
+            label: `clip:${vc.clipId}`,
+          });
+          queuedAnyVoice = true;
+        }
+      }
+
+      if (!queuedAnyVoice) {
+        const fallback = vc?.fallbackText ?? cue.tts;
+        if (fallback) {
+          for (const chunk of splitTtsChunks(fallback)) {
+            liveState.queue.push({ type: 'tts_dynamic', text: chunk });
+          }
         }
       }
 
@@ -460,10 +604,6 @@ export class VoiceSfxManager {
     }
   }
 
-  /**
-   * Resolves once all pending SFX + Vietnamese TTS commentary finish playing in the guild's
-   * voice channel (or immediately if Voice is not connected), capped safely at `maxWaitMs`.
-   */
   waitUntilQuiet(guildId: string | undefined, maxWaitMs = 5200): Promise<void> {
     if (!guildId) return Promise.resolve();
     const state = this.guilds.get(guildId);
@@ -496,24 +636,13 @@ export class VoiceSfxManager {
     state.processing = true;
 
     try {
-      if (next.type === 'sfx') {
-        const filePath = this.getAudioPath(next.kind);
-        if (!fs.existsSync(filePath)) {
-          state.processing = false;
-          void this.pumpQueue(guildId);
-          return;
-        }
-        const stream = fs.createReadStream(filePath);
-        const resource = createAudioResource(stream, {
-          inputType: StreamType.OggOpus,
-        });
-        state.player.play(resource);
-        return;
+      let oggBuf: Buffer | null = null;
+      if (next.type === 'buffer') {
+        oggBuf = next.ogg;
+      } else {
+        oggBuf = await this.getOrSynthesizeTtsOgg(next.text);
       }
 
-      // TTS item
-      const oggBuf = await this.getOrSynthesizeTtsOgg(next.text);
-      // Verify still connected after async fetch/transcode
       const stillAlive = this.guilds.get(guildId);
       if (!stillAlive || !oggBuf) {
         if (stillAlive) {

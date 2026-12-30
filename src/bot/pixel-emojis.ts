@@ -31,7 +31,20 @@ export type PixelEmojiName =
   | 'px_jam'
   | 'px_join'
   | 'px_close'
-  | 'px_voice';
+  | 'px_voice'
+  | 'px_rank_1'
+  | 'px_rank_2'
+  | 'px_rank_3'
+  | 'px_rank_4'
+  | 'px_rank_5'
+  | 'px_rank_6'
+  | 'px_rank_7'
+  | 'px_rank_8';
+
+export function rankPixelEmoji(tierId: number): PixelEmojiName {
+  const clamped = Math.max(1, Math.min(8, Math.round(tierId || 1)));
+  return `px_rank_${clamped}` as PixelEmojiName;
+}
 
 export const ITEM_PIXEL_EMOJI: Record<ItemId, PixelEmojiName> = {
   magnifying_glass: 'px_mag',

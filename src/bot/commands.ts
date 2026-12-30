@@ -2,11 +2,17 @@ import { SlashCommandBuilder } from 'discord.js';
 
 export const coquayCommand = new SlashCommandBuilder()
   .setName('coquay')
-  .setDescription('Cò Quay Shotgun sinh tử — Solo, 1v1, Multiplayer 4 người, Cược điểm & BXH')
+  .setDescription('Cò Quay Shotgun sinh tử — Đấu Rank 8 bậc, Solo, 1v1, Multiplayer 4 người')
   .addSubcommand((sub) =>
     sub
       .setName('solo')
       .setDescription('Đấu trí 1v1 trực tiếp với Chủ Sòng (Dealer AI)')
+      .addBooleanOption((opt) =>
+        opt
+          .setName('rank')
+          .setDescription('Đấu Rank cố định cược 2 điểm rank? (Thắng +2 / Thua -2, mặc định: Bật)')
+          .setRequired(false)
+      )
       .addIntegerOption((opt) =>
         opt
           .setName('so_hiep')
@@ -15,14 +21,6 @@ export const coquayCommand = new SlashCommandBuilder()
             { name: '1 Hiệp (Đấu nhanh sinh tử)', value: 1 },
             { name: '3 Hiệp (Best of 3)', value: 3 }
           )
-          .setRequired(false)
-      )
-      .addIntegerOption((opt) =>
-        opt
-          .setName('cuoc')
-          .setDescription('Đặt cược điểm đấu với Chủ Sòng (0 = đánh thường vẫn có điểm rank)')
-          .setMinValue(0)
-          .setMaxValue(100000)
           .setRequired(false)
       )
       .addBooleanOption((opt) =>
@@ -42,6 +40,12 @@ export const coquayCommand = new SlashCommandBuilder()
           .setDescription('Thách đấu đích danh 1 người (bỏ trống để ai cũng ngồi vào được)')
           .setRequired(false)
       )
+      .addBooleanOption((opt) =>
+        opt
+          .setName('rank')
+          .setDescription('Đấu Rank cố định cược 2 điểm rank? (Thắng +2 / Thua -2, mặc định: Bật)')
+          .setRequired(false)
+      )
       .addIntegerOption((opt) =>
         opt
           .setName('so_hiep')
@@ -50,14 +54,6 @@ export const coquayCommand = new SlashCommandBuilder()
             { name: '1 Hiệp (Đấu nhanh sinh tử)', value: 1 },
             { name: '3 Hiệp (Best of 3)', value: 3 }
           )
-          .setRequired(false)
-      )
-      .addIntegerOption((opt) =>
-        opt
-          .setName('cuoc')
-          .setDescription('Mức cược điểm mỗi người (Thắng ăn trọn hũ!)')
-          .setMinValue(0)
-          .setMaxValue(100000)
           .setRequired(false)
       )
       .addBooleanOption((opt) =>
@@ -70,7 +66,7 @@ export const coquayCommand = new SlashCommandBuilder()
   .addSubcommand((sub) =>
     sub
       .setName('multi')
-      .setDescription('Mở bàn Multiplayer sinh tồn 2-4 người tranh hũ cược!')
+      .setDescription('Mở bàn Multiplayer sinh tồn 2-4 người tranh hũ điểm Rank!')
       .addIntegerOption((opt) =>
         opt
           .setName('so_nguoi')
@@ -80,6 +76,12 @@ export const coquayCommand = new SlashCommandBuilder()
             { name: '3 Người', value: 3 },
             { name: '4 Người', value: 4 }
           )
+          .setRequired(false)
+      )
+      .addBooleanOption((opt) =>
+        opt
+          .setName('rank')
+          .setDescription('Đấu Rank cố định cược 2 điểm mỗi người? (Sống sót cuối ăn trọn hũ!)')
           .setRequired(false)
       )
       .addIntegerOption((opt) =>
@@ -92,14 +94,6 @@ export const coquayCommand = new SlashCommandBuilder()
           )
           .setRequired(false)
       )
-      .addIntegerOption((opt) =>
-        opt
-          .setName('cuoc')
-          .setDescription('Mức cược điểm mỗi người (Kẻ sống sót cuối ăn trọn hũ!)')
-          .setMinValue(0)
-          .setMaxValue(100000)
-          .setRequired(false)
-      )
       .addBooleanOption((opt) =>
         opt
           .setName('hinh_phat')
@@ -109,13 +103,19 @@ export const coquayCommand = new SlashCommandBuilder()
   )
   .addSubcommand((sub) =>
     sub
-      .setName('bxh')
-      .setDescription('Xem Bảng Xếp Hạng Top cao thủ và số điểm hiện tại của bạn')
+      .setName('rank')
+      .setDescription('Xem thẻ bậc Rank Pixel Art của bạn và lộ trình 8 cấp bậc Rank')
+      .addUserOption((opt) =>
+        opt
+          .setName('nguoi_choi')
+          .setDescription('Xem thẻ Rank của người chơi khác (bỏ trống để xem của bạn)')
+          .setRequired(false)
+      )
   )
   .addSubcommand((sub) =>
     sub
-      .setName('diemdanh')
-      .setDescription('Điểm danh nhận +500 điểm mỗi ngày (hoặc cứu trợ +300 điểm khi cháy túi)')
+      .setName('bxh')
+      .setDescription('Xem Bảng Xếp Hạng Top 10 Cao Thủ kèm huy hiệu Rank Pixel Art')
   )
   .addSubcommand((sub) =>
     sub

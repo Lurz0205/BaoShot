@@ -5,7 +5,13 @@ import {
   type PrivateIntel,
 } from '../game/types';
 import { getReadyCount, getRemainingCounts } from '../game/engine';
-import type { PlayerLedgerEntry } from '../game/economy';
+import {
+  RANK_TIERS,
+  getRankTierById,
+  getRankTierForPoints,
+  type PlayerLedgerEntry,
+  type RankTier,
+} from '../game/economy';
 import { truncatePixelText, type RGBA } from './pixel-font';
 import {
   PixelSurface,
@@ -15,9 +21,9 @@ import {
   type SpriteLibrary,
 } from './surface';
 
-// Native retro 16:9 pixel canvas (upscaled 2x nearest-neighbor -> 640x360 crisp output)
+// Taller 16:10 pixel canvas (upscaled 2x nearest-neighbor -> 640x400 crisp output)
 const NATIVE_W = 320;
-const NATIVE_H = 180;
+const NATIVE_H = 200;
 const OUTPUT_SCALE = 2;
 
 // 13.3 FPS (75ms/frame) & 12.5 FPS (80ms/frame) — strictly >= 12 FPS smooth motion!
@@ -74,6 +80,20 @@ function getFighterPortrait(
   return sprites[player.avatarSprite] ?? sprites.player_gas_mask;
 }
 
+function blitFullBg(
+  surface: PixelSurface,
+  bg: SpriteLibrary[string] | undefined,
+  tint?: RGBA
+): void {
+  if (!bg) return;
+  // Backgrounds are 320x180; offset y=10 fills the entire visible playfield (y=20..179) cleanly!
+  surface.blit(bg, 0, Math.floor((NATIVE_H - bg.height) / 2), tint);
+}
+
+function tierColorRgba(tier: RankTier): RGBA {
+  return [tier.colorRgb[0], tier.colorRgb[1], tier.colorRgb[2], 255];
+}
+
 /**
  * Returns the visual anchor center (cx, cy) of a seat's portrait so blood/muzzle VFX hit the exact target!
  */
@@ -83,15 +103,15 @@ function getSeatAnchor(
 ): { cx: number; cy: number; isLeftSide: boolean } {
   if (state.players.length <= 2) {
     return seat === 0
-      ? { cx: 52, cy: 64, isLeftSide: true }
-      : { cx: 268, cy: 64, isLeftSide: false };
+      ? { cx: 52, cy: 76, isLeftSide: true }
+      : { cx: 268, cy: 76, isLeftSide: false };
   }
-  // 4-corner multiplayer layout
+  // 4-corner multiplayer layout (200px tall canvas)
   const coords: Array<{ cx: number; cy: number; isLeftSide: boolean }> = [
-    { cx: 24, cy: 48, isLeftSide: true },
-    { cx: 296, cy: 48, isLeftSide: false },
-    { cx: 24, cy: 118, isLeftSide: true },
-    { cx: 296, cy: 118, isLeftSide: false },
+    { cx: 24, cy: 50, isLeftSide: true },
+    { cx: 296, cy: 50, isLeftSide: false },
+    { cx: 24, cy: 128, isLeftSide: true },
+    { cx: 296, cy: 128, isLeftSide: false },
   ];
   return coords[seat % 4];
 }
@@ -109,7 +129,9 @@ function drawFighterHud2P(
   const panelX = isLeft ? 5 : 221;
   const panelY = 23;
   const panelW = 94;
-  const panelH = 132;
+  const panelH = 151;
+  const tier = getRankTierById(player.rankTierId || 1);
+  const tierCol = tierColorRgba(tier);
 
   const borderCol: RGBA =
     opts?.hurtSeat === seat
@@ -123,7 +145,7 @@ function drawFighterHud2P(
   surface.drawPanel(panelX, panelY, panelW, panelH, {
     bg: COL_PANEL_DARK,
     border: borderCol,
-    accent: isTurn ? COL_CRT_GREEN : player.wiresCut ? COL_DANGER_RED : undefined,
+    accent: isTurn ? COL_CRT_GREEN : player.wiresCut ? COL_DANGER_RED : tierCol,
   });
 
   const labelName = truncatePixelText(player.name, panelW - 10, 1);
@@ -131,9 +153,24 @@ function drawFighterHud2P(
     align: 'center',
   });
 
+  // Pixel Art Rank Badge + Tier label strip right below name!
+  const rankBadge = sprites[tier.spriteKey];
+  const rankStripY = panelY + 14;
+  if (rankBadge) {
+    surface.blitScaled(rankBadge, panelX + 8, rankStripY, 12, 12);
+    surface.text(
+      truncatePixelText(tier.shortName, panelW - 26, 1),
+      panelX + 23,
+      rankStripY + 3,
+      tierCol
+    );
+  } else {
+    surface.text(tier.shortName, panelX + panelW / 2, rankStripY + 3, tierCol, { align: 'center' });
+  }
+
   // Portrait frame (54x54)
   const portBoxX = panelX + Math.floor((panelW - 54) / 2);
-  const portBoxY = panelY + 15;
+  const portBoxY = panelY + 29;
   surface.fillRect(portBoxX, portBoxY, 54, 54, [15, 19, 26, 255]);
   surface.strokeRect(
     portBoxX,
@@ -169,7 +206,7 @@ function drawFighterHud2P(
   });
 
   // Defibrillator HP charges
-  const hpY = panelY + 72;
+  const hpY = panelY + 86;
   const maxSlots = Math.max(1, player.maxHp);
   const slotStep = Math.min(16, Math.floor((panelW - 8) / maxSlots));
   const rowW = (maxSlots - 1) * slotStep + 14;
@@ -182,7 +219,7 @@ function drawFighterHud2P(
     }
   }
 
-  const statusY = panelY + 89;
+  const statusY = panelY + 104;
   if (player.wiresCut && player.hp > 0) {
     surface.text('CẮT DÂY!', panelX + panelW / 2, statusY, COL_DANGER_RED, { align: 'center' });
   } else if (player.cuffed) {
@@ -199,29 +236,29 @@ function drawFighterHud2P(
 
   // 3x2 Tabletop Item Grid
   const gridStartX = panelX + 7;
-  const gridStartY = panelY + 99;
+  const gridStartY = panelY + 115;
   const cellW = 27;
-  const cellH = 15;
+  const cellH = 16;
 
   for (let slot = 0; slot < 6; slot++) {
     const col = slot % 3;
     const row = Math.floor(slot / 3);
     const cx = gridStartX + col * cellW;
     const cy = gridStartY + row * cellH;
-    surface.fillRect(cx, cy, 24, 13, [16, 20, 27, 230]);
-    surface.strokeRect(cx, cy, 24, 13, [44, 52, 64, 255], 1);
+    surface.fillRect(cx, cy, 24, 14, [16, 20, 27, 230]);
+    surface.strokeRect(cx, cy, 24, 14, [44, 52, 64, 255], 1);
 
     const itemId = player.items[slot];
     if (itemId) {
       const sprite = sprites[ITEM_CATALOG[itemId].spriteKey];
       if (sprite) {
-        const scale = Math.min(20 / sprite.width, 11 / sprite.height, 1);
+        const scale = Math.min(20 / sprite.width, 12 / sprite.height, 1);
         const w = Math.max(8, Math.round(sprite.width * scale));
         const h = Math.max(8, Math.round(sprite.height * scale));
         surface.blitScaled(
           sprite,
           cx + Math.floor((24 - w) / 2),
-          cy + Math.floor((13 - h) / 2),
+          cy + Math.floor((14 - h) / 2),
           w,
           h
         );
@@ -246,12 +283,14 @@ function drawFighterHudMulti(
   const isLeft = seat === 0 || seat === 2;
   const isTop = seat === 0 || seat === 1;
   const panelX = isLeft ? 4 : 216;
-  const panelY = isTop ? 23 : 91;
+  const panelY = isTop ? 23 : 101;
   const panelW = 100;
-  const panelH = 64;
+  const panelH = 73;
 
   const isDead = player.hp <= 0;
   const isTurn = !isDead && state.phase === 'playing' && state.currentTurn === seat;
+  const tier = getRankTierById(player.rankTierId || 1);
+  const tierCol = tierColorRgba(tier);
 
   const borderCol: RGBA =
     opts?.hurtSeat === seat
@@ -265,14 +304,14 @@ function drawFighterHudMulti(
   surface.drawPanel(panelX, panelY, panelW, panelH, {
     bg: isDead ? [14, 9, 12, 232] : COL_PANEL_DARK,
     border: borderCol,
-    accent: isTurn ? COL_CRT_GREEN : opts?.hurtSeat === seat ? COL_DANGER_RED : undefined,
+    accent: isTurn ? COL_CRT_GREEN : opts?.hurtSeat === seat ? COL_DANGER_RED : tierCol,
   });
 
-  // Mini portrait (30x30) on outer edge
-  const portX = isLeft ? panelX + 4 : panelX + panelW - 34;
+  // Mini portrait (32x32) on outer edge
+  const portX = isLeft ? panelX + 4 : panelX + panelW - 36;
   const portY = panelY + 4;
-  surface.fillRect(portX, portY, 30, 30, [15, 19, 26, 255]);
-  surface.strokeRect(portX, portY, 30, 30, isDead ? COL_DANGER_RED : [52, 60, 72, 255], 1);
+  surface.fillRect(portX, portY, 32, 32, [15, 19, 26, 255]);
+  surface.strokeRect(portX, portY, 32, 32, isDead ? COL_DANGER_RED : [52, 60, 72, 255], 1);
 
   const portrait = getFighterPortrait(
     sprites,
@@ -282,25 +321,31 @@ function drawFighterHudMulti(
     opts?.aimSeat === seat
   );
   if (portrait) {
-    surface.blitCentered(portrait, portX + 15, portY + 15, 0.56);
+    surface.blitCentered(portrait, portX + 16, portY + 16, 0.58);
+  }
+
+  // Pixel Rank Badge tucked cleanly on corner of portrait!
+  const rankBadge = sprites[tier.spriteKey];
+  if (rankBadge && !isDead) {
+    surface.blitScaled(rankBadge, portX + 20, portY + 20, 12, 12);
   }
 
   // Name & HP on inner side
-  const infoX = isLeft ? panelX + 38 : panelX + 5;
-  const infoW = panelW - 43;
+  const infoX = isLeft ? panelX + 40 : panelX + 5;
+  const infoW = panelW - 45;
   const nameStr = truncatePixelText(player.name, infoW, 1);
   surface.text(nameStr, infoX, panelY + 5, isDead ? COL_MUTED : isTurn ? COL_CRT_GREEN : COL_WHITE);
 
   if (isDead) {
-    surface.text('BỊ LOẠI', infoX, panelY + 17, COL_DANGER_RED);
+    surface.text('BỊ LOẠI', infoX, panelY + 18, COL_DANGER_RED);
   } else {
-    // Compact HP pips (scaled down slightly if > 4)
+    // Compact HP pips
     const maxSlots = Math.max(1, player.maxHp);
     const step = Math.min(13, Math.floor(infoW / maxSlots));
     for (let i = 0; i < maxSlots; i++) {
       const icon = i < player.hp ? sprites.hud_charge_full : sprites.hud_charge_empty;
       if (icon) {
-        surface.blitScaled(icon, infoX + i * step, panelY + 16, 11, 10);
+        surface.blitScaled(icon, infoX + i * step, panelY + 17, 11, 10);
       }
     }
     const tag = player.cuffed
@@ -309,32 +354,32 @@ function drawFighterHudMulti(
         ? 'PHÁ SÓNG'
         : isTurn
           ? '> LƯỢT! <'
-          : `W:${player.roundsWon} · ĐỒ:${player.items.length}`;
+          : tier.shortName;
     surface.text(
       truncatePixelText(tag, infoW, 1),
       infoX,
-      panelY + 29,
-      isTurn ? COL_CRT_GREEN : player.cuffed ? COL_AMBER : COL_MUTED
+      panelY + 31,
+      isTurn ? COL_CRT_GREEN : player.cuffed ? COL_AMBER : tierCol
     );
   }
 
   // Bottom mini item icons strip (up to 6 items in 1 neat row)
-  const itemRowY = panelY + 42;
+  const itemRowY = panelY + 49;
   for (let slot = 0; slot < 6; slot++) {
     const cx = panelX + 4 + slot * 15;
-    surface.fillRect(cx, itemRowY, 14, 17, [16, 20, 27, 230]);
-    surface.strokeRect(cx, itemRowY, 14, 17, [40, 48, 60, 255], 1);
+    surface.fillRect(cx, itemRowY, 14, 18, [16, 20, 27, 230]);
+    surface.strokeRect(cx, itemRowY, 14, 18, [40, 48, 60, 255], 1);
     const itemId = player.items[slot];
     if (itemId && !isDead) {
       const sprite = sprites[ITEM_CATALOG[itemId].spriteKey];
       if (sprite) {
-        const scale = Math.min(12 / sprite.width, 13 / sprite.height, 1);
+        const scale = Math.min(12 / sprite.width, 14 / sprite.height, 1);
         const w = Math.max(6, Math.round(sprite.width * scale));
         const h = Math.max(6, Math.round(sprite.height * scale));
         surface.blitScaled(
           sprite,
           cx + Math.floor((14 - w) / 2),
-          itemRowY + Math.floor((17 - h) / 2),
+          itemRowY + Math.floor((18 - h) / 2),
           w,
           h
         );
@@ -357,30 +402,27 @@ function drawTopHeader(surface: PixelSurface, state: GameState, suddenDeath: boo
 
   const rem = getRemainingCounts(state);
   const rackText = `${state.rackLiveTotal} ĐỎ / ${state.rackBlankTotal} XANH (CÒN ${rem.total})`;
-  surface.text(rackText, 162, 6, COL_WHITE, { align: 'center' });
+  surface.text(rackText, 160, 6, COL_WHITE, { align: 'center' });
 
-  const rightTag =
-    state.betAmount > 0
-      ? `HŨ ${state.betAmount * state.players.length}`
-      : state.mode === 'multi'
-        ? `${state.players.length}P MULTI`
-        : state.mode === 'dealer'
-          ? 'CHỦ SÒNG'
-          : '1V1 PVP';
+  const rightTag = state.isRanked
+    ? `RANK +-${state.rankStake}RP`
+    : state.mode === 'multi'
+      ? `${state.players.length}P THƯỜNG`
+      : 'ĐẤU THƯỜNG';
   surface.text(
     rightTag,
     NATIVE_W - 6,
     6,
-    state.betAmount > 0 ? COL_AMBER : COL_CRT_CYAN,
+    state.isRanked ? COL_AMBER : COL_CRT_CYAN,
     { align: 'right' }
   );
 }
 
 function drawBottomTicker(surface: PixelSurface, text: string, accent: RGBA = COL_CRT_GREEN): void {
-  surface.fillRect(0, 159, NATIVE_W, 21, [7, 10, 14, 242]);
-  surface.fillRect(0, 158, NATIVE_W, 1, accent);
+  surface.fillRect(0, NATIVE_H - 21, NATIVE_W, 21, [7, 10, 14, 242]);
+  surface.fillRect(0, NATIVE_H - 22, NATIVE_W, 1, accent);
   const clean = truncatePixelText(text, NATIVE_W - 14, 1);
-  surface.text(clean, NATIVE_W / 2, 166, COL_WHITE, { align: 'center' });
+  surface.text(clean, NATIVE_W / 2, NATIVE_H - 14, COL_WHITE, { align: 'center' });
 }
 
 function drawCenterAmmoStrip(
@@ -390,9 +432,9 @@ function drawCenterAmmoStrip(
 ): void {
   const isMulti = state.players.length >= 3;
   const boxX = isMulti ? 108 : 104;
-  const boxY = 123;
+  const boxY = 139;
   const boxW = isMulti ? 104 : 112;
-  const boxH = 31;
+  const boxH = 33;
   surface.drawPanel(boxX, boxY, boxW, boxH, {
     bg: [8, 11, 16, 220],
     border: [58, 68, 82, 255],
@@ -407,12 +449,12 @@ function drawCenterAmmoStrip(
   for (let i = 0; i < totalSlots; i++) {
     const sx = startX + i * step;
     if (i < remCount) {
-      surface.blitScaled(sprites.shell_unknown, sx, boxY + 5, 10, 22);
+      surface.blitScaled(sprites.shell_unknown, sx, boxY + 6, 10, 22);
     } else {
       const spentType = state.spentShells[i - remCount];
       const spentSpr = spentType === 'live' ? sprites.shell_live : sprites.shell_blank;
-      surface.blitScaled(spentSpr, sx + 1, boxY + 13, 8, 14);
-      surface.fillRect(sx, boxY + 19, 10, 2, [12, 14, 18, 220]);
+      surface.blitScaled(spentSpr, sx + 1, boxY + 14, 8, 14);
+      surface.fillRect(sx, boxY + 20, 10, 2, [12, 14, 18, 220]);
     }
   }
 }
@@ -438,9 +480,9 @@ function buildBaseCombatFrame(
     (state.round >= 3 || state.maxRounds === 1) &&
     state.players.some((p) => p.wiresCut);
 
-  const surface = new PixelSurface(NATIVE_W, NATIVE_H);
+  const surface = new PixelSurface(NATIVE_W, NATIVE_H, [6, 9, 13, 255]);
   const bg = suddenDeath ? sprites.bg_table_sudden_death : sprites.bg_table_normal;
-  if (bg) surface.blit(bg, 0, 0);
+  blitFullBg(surface, bg);
 
   drawTopHeader(surface, state, suddenDeath);
 
@@ -473,12 +515,12 @@ function buildBaseCombatFrame(
 
     const gunSprite = sprites[opts?.gunSpriteKey ?? defaultGunKey] ?? sprites.shotgun_idle;
     const gunCx = 160 + (opts?.gunOffsetX ?? 0);
-    const gunCy = 78 + (opts?.gunOffsetY ?? 0);
+    const gunCy = 88 + (opts?.gunOffsetY ?? 0);
     surface.blitCentered(gunSprite, gunCx, gunCy, state.players.length >= 3 ? 0.92 : 1);
 
     if (state.barrelSawed && sprites.hud_badge_double_dmg) {
-      surface.blitCentered(sprites.hud_badge_double_dmg, 160, 42, 1);
-      surface.text('X2 SÁT THƯƠNG!', 160, 54, COL_DANGER_RED, { align: 'center' });
+      surface.blitCentered(sprites.hud_badge_double_dmg, 160, 46, 1);
+      surface.text('X2 SÁT THƯƠNG!', 160, 58, COL_DANGER_RED, { align: 'center' });
     }
   }
 
@@ -521,8 +563,8 @@ function renderLobbyGif(sprites: SpriteLibrary, state: GameState): RenderedBoard
   const isMulti = state.mode === 'multi' && maxP >= 3;
 
   for (let f = 0; f < totalFrames; f++) {
-    const surface = new PixelSurface(NATIVE_W, NATIVE_H);
-    surface.blit(sprites.bg_lobby, 0, 0);
+    const surface = new PixelSurface(NATIVE_W, NATIVE_H, [6, 9, 13, 255]);
+    blitFullBg(surface, sprites.bg_lobby);
 
     const sweepY = Math.floor((f / totalFrames) * (NATIVE_H - 44)) + 24;
     surface.fillRect(0, sweepY, NATIVE_W, 3, [72, 255, 118, 22]);
@@ -532,13 +574,12 @@ function renderLobbyGif(sprites: SpriteLibrary, state: GameState): RenderedBoard
     // Top bar
     surface.fillRect(0, 0, NATIVE_W, 22, [7, 10, 14, 238]);
     surface.fillRect(0, 22, NATIVE_W, 1, pulse ? COL_CRT_GREEN : COL_AMBER);
-    const titleLeft =
-      state.betAmount > 0
-        ? `CÒ QUAY · CƯỢC ${state.betAmount}`
-        : state.maxRounds === 1
-          ? 'CÒ QUAY · ĐẤU 1 HIỆP'
-          : 'CÒ QUAY SHOTGUN';
-    surface.text(titleLeft, 8, 7, COL_CRT_GREEN);
+    const titleLeft = state.isRanked
+      ? `CÒ QUAY · ĐẤU RANK (±${state.rankStake} RP)`
+      : state.maxRounds === 1
+        ? 'CÒ QUAY · ĐẤU 1 HIỆP'
+        : 'CÒ QUAY SHOTGUN';
+    surface.text(titleLeft, 8, 7, state.isRanked ? COL_AMBER : COL_CRT_GREEN);
     surface.text(
       `SẴN SÀNG: ${readyCount}/${maxP}`,
       NATIVE_W - 8,
@@ -548,40 +589,52 @@ function renderLobbyGif(sprites: SpriteLibrary, state: GameState): RenderedBoard
     );
 
     if (isMulti) {
-      // 2x2 Multiplayer Lobby Grid
+      // 2x2 Multiplayer Lobby Grid (spacious on 200px tall canvas)
       const positions = [
-        { x: 10, y: 28 },
-        { x: 164, y: 28 },
-        { x: 10, y: 92 },
-        { x: 164, y: 92 },
+        { x: 10, y: 29 },
+        { x: 164, y: 29 },
+        { x: 10, y: 102 },
+        { x: 164, y: 102 },
       ];
       for (let i = 0; i < state.players.length; i++) {
         const p = state.players[i];
         const pos = positions[i];
         const cardW = 146;
-        const cardH = 58;
+        const cardH = 67;
+        const tier = getRankTierById(p.rankTierId || 1);
+        const tierCol = tierColorRgba(tier);
         surface.drawPanel(pos.x, pos.y, cardW, cardH, {
           bg: [10, 14, 20, 232],
           border: p.ready ? COL_CRT_GREEN : p.id ? COL_AMBER : COL_BORDER_STEEL,
-          accent: p.ready ? COL_CRT_GREEN : undefined,
+          accent: p.ready ? COL_CRT_GREEN : p.id ? tierCol : undefined,
         });
         const av = p.id
           ? sprites[p.avatarSprite] ?? sprites.player_gas_mask
           : sprites.cuffed_silhouette;
-        surface.blitCentered(av, pos.x + 25, pos.y + 29, 0.78);
-        surface.text(`GHẾ ${i + 1}`, pos.x + 52, pos.y + 8, COL_MUTED);
+        surface.blitCentered(av, pos.x + 25, pos.y + 33, 0.8);
+        if (p.id && sprites[tier.spriteKey]) {
+          surface.blitScaled(sprites[tier.spriteKey], pos.x + 51, pos.y + 6, 12, 12);
+          surface.text(
+            `${tier.shortName} ${p.rankPoints}RP`,
+            pos.x + 66,
+            pos.y + 9,
+            tierCol
+          );
+        } else {
+          surface.text(`GHẾ ${i + 1}`, pos.x + 52, pos.y + 9, COL_MUTED);
+        }
         surface.text(
           truncatePixelText(p.id ? p.name : 'GHẾ TRỐNG', 86, 1),
           pos.x + 52,
-          pos.y + 21,
+          pos.y + 24,
           p.id ? COL_WHITE : COL_MUTED
         );
-        surface.fillRect(pos.x + 52, pos.y + 36, 84, 15, p.ready ? [16, 48, 26, 240] : [36, 24, 10, 230]);
-        surface.strokeRect(pos.x + 52, pos.y + 36, 84, 15, p.ready ? COL_CRT_GREEN : COL_AMBER, 1);
+        surface.fillRect(pos.x + 52, pos.y + 42, 84, 16, p.ready ? [16, 48, 26, 240] : [36, 24, 10, 230]);
+        surface.strokeRect(pos.x + 52, pos.y + 42, 84, 16, p.ready ? COL_CRT_GREEN : COL_AMBER, 1);
         surface.text(
           p.ready ? 'ĐÃ SẴN SÀNG' : 'ĐANG CHỜ',
           pos.x + 94,
-          pos.y + 40,
+          pos.y + 46,
           p.ready ? COL_CRT_GREEN : COL_AMBER,
           { align: 'center' }
         );
@@ -589,31 +642,43 @@ function renderLobbyGif(sprites: SpriteLibrary, state: GameState): RenderedBoard
     } else {
       const p0 = state.players[0];
       const p1 = state.players[1];
+      const t0 = getRankTierById(p0.rankTierId || 1);
+      const t1 = getRankTierById(p1.rankTierId || 1);
 
       // Seat 1 Card (Left)
-      surface.drawPanel(8, 32, 95, 114, {
+      surface.drawPanel(8, 30, 96, 138, {
         border: p0.ready ? COL_CRT_GREEN : COL_AMBER,
+        accent: tierColorRgba(t0),
       });
-      surface.text('NGƯỜI CHƠI 1', 55, 38, COL_MUTED, { align: 'center' });
-      surface.blitCentered(sprites.player_gas_mask, 55, 74, 1);
-      surface.text(truncatePixelText(p0.name, 84, 1), 55, 108, COL_WHITE, { align: 'center' });
-      surface.fillRect(14, 122, 83, 16, p0.ready ? [16, 48, 26, 240] : [36, 24, 10, 230]);
-      surface.strokeRect(14, 122, 83, 16, p0.ready ? COL_CRT_GREEN : COL_AMBER, 1);
+      surface.text('NGƯỜI CHƠI 1', 56, 36, COL_MUTED, { align: 'center' });
+      if (sprites[t0.spriteKey]) {
+        surface.blitScaled(sprites[t0.spriteKey], 14, 46, 14, 14);
+        surface.text(t0.shortName, 31, 50, tierColorRgba(t0));
+      }
+      surface.blitCentered(sprites.player_gas_mask, 56, 92, 1);
+      surface.text(truncatePixelText(p0.name, 86, 1), 56, 126, COL_WHITE, { align: 'center' });
+      surface.fillRect(14, 142, 84, 17, p0.ready ? [16, 48, 26, 240] : [36, 24, 10, 230]);
+      surface.strokeRect(14, 142, 84, 17, p0.ready ? COL_CRT_GREEN : COL_AMBER, 1);
       surface.text(
         p0.ready ? 'ĐÃ SẴN SÀNG' : 'CHƯA SẴN SÀNG',
-        55,
-        126,
+        56,
+        147,
         p0.ready ? COL_CRT_GREEN : COL_AMBER,
         { align: 'center' }
       );
 
       // Seat 2 Card (Right)
-      surface.drawPanel(217, 32, 95, 114, {
+      surface.drawPanel(216, 30, 96, 138, {
         border: p1.ready ? COL_CRT_GREEN : pulse ? COL_AMBER : COL_BORDER_STEEL,
+        accent: p1.id ? tierColorRgba(t1) : undefined,
       });
-      surface.text(p1.isBot ? 'CHỦ SÒNG AI' : 'NGƯỜI CHƠI 2', 264, 38, COL_MUTED, {
+      surface.text(p1.isBot ? 'CHỦ SÒNG AI' : 'NGƯỜI CHƠI 2', 264, 36, COL_MUTED, {
         align: 'center',
       });
+      if (p1.id && sprites[t1.spriteKey]) {
+        surface.blitScaled(sprites[t1.spriteKey], 222, 46, 14, 14);
+        surface.text(t1.shortName, 239, 50, tierColorRgba(t1));
+      }
       surface.blitCentered(
         p1.isBot
           ? sprites.dealer_idle
@@ -621,45 +686,42 @@ function renderLobbyGif(sprites: SpriteLibrary, state: GameState): RenderedBoard
             ? sprites.player_rebel
             : sprites.cuffed_silhouette,
         264,
-        74,
+        92,
         1
       );
       surface.text(
-        truncatePixelText(p1.id ? p1.name : 'GHẾ TRỐNG', 84, 1),
+        truncatePixelText(p1.id ? p1.name : 'GHẾ TRỐNG', 86, 1),
         264,
-        108,
+        126,
         p1.id ? COL_WHITE : COL_MUTED,
         { align: 'center' }
       );
-      surface.fillRect(223, 122, 83, 16, p1.ready ? [16, 48, 26, 240] : [36, 24, 10, 230]);
-      surface.strokeRect(223, 122, 83, 16, p1.ready ? COL_CRT_GREEN : COL_AMBER, 1);
+      surface.fillRect(222, 142, 84, 17, p1.ready ? [16, 48, 26, 240] : [36, 24, 10, 230]);
+      surface.strokeRect(222, 142, 84, 17, p1.ready ? COL_CRT_GREEN : COL_AMBER, 1);
       surface.text(
         p1.ready ? 'ĐÃ SẴN SÀNG' : p1.id ? 'CHƯA SẴN SÀNG' : 'ĐANG CHỜ',
         264,
-        126,
+        147,
         p1.ready ? COL_CRT_GREEN : COL_AMBER,
         { align: 'center' }
       );
 
       const bobY = Math.round(Math.sin((f / totalFrames) * Math.PI * 2) * 2);
-      surface.text('VS', 160, 42, COL_DANGER_RED, { scale: 2, align: 'center' });
-      surface.blitCentered(sprites.shotgun_idle, 160, 82 + bobY, 1);
+      surface.text('VS', 160, 44, COL_DANGER_RED, { scale: 2, align: 'center' });
+      surface.blitCentered(sprites.shotgun_idle, 160, 90 + bobY, 1);
 
-      surface.drawPanel(114, 108, 92, 24, {
+      surface.drawPanel(114, 120, 92, 24, {
         bg: [10, 14, 20, 235],
         border: readyCount === 2 ? COL_CRT_GREEN : COL_AMBER,
       });
-      surface.text(`SẴN SÀNG ${readyCount}/2`, 160, 116, readyCount === 2 ? COL_CRT_GREEN : COL_AMBER, {
+      surface.text(`SẴN SÀNG ${readyCount}/2`, 160, 128, readyCount === 2 ? COL_CRT_GREEN : COL_AMBER, {
         align: 'center',
       });
 
-      const subTag =
-        state.betAmount > 0
-          ? `HŨ CƯỢC: ${state.betAmount * 2}`
-          : state.enablePenalty
-            ? 'HÌNH PHẠT: BẬT'
-            : `${state.maxRounds} HIỆP`;
-      surface.text(subTag, 160, 138, state.betAmount > 0 ? COL_AMBER : COL_MUTED, {
+      const subTag = state.isRanked
+        ? `CƯỢC RANK: +-${state.rankStake} RP`
+        : `${state.maxRounds} HIỆP - THƯỜNG`;
+      surface.text(subTag, 160, 152, state.isRanked ? COL_AMBER : COL_MUTED, {
         align: 'center',
       });
     }
@@ -702,9 +764,9 @@ function appendShellShuffleFrames(
   const blankCount = state.rackBlankTotal;
 
   const trayX = 64;
-  const trayY = 30;
+  const trayY = 38;
   const trayW = 192;
-  const trayH = 116;
+  const trayH = 118;
 
   const maxStep = 22;
   const step = Math.min(maxStep, Math.floor((trayW - 24) / totalShells));
@@ -721,7 +783,7 @@ function appendShellShuffleFrames(
       tickerAccent: COL_AMBER,
     });
 
-    s.fillRect(0, 20, NATIVE_W, 138, [4, 6, 10, 125]);
+    s.fillRect(0, 20, NATIVE_W, 158, [4, 6, 10, 125]);
     s.drawPanel(trayX, trayY, trayW, trayH, {
       bg: [10, 14, 20, 245],
       border: COL_AMBER,
@@ -765,7 +827,7 @@ function appendShellShuffleFrames(
       tickerAccent: COL_CRT_GREEN,
     });
 
-    s.fillRect(0, 20, NATIVE_W, 138, [4, 6, 10, 125]);
+    s.fillRect(0, 20, NATIVE_W, 158, [4, 6, 10, 125]);
     s.drawPanel(trayX, trayY, trayW, trayH, {
       bg: [10, 14, 20, 245],
       border: COL_CRT_GREEN,
@@ -823,7 +885,7 @@ function appendShellShuffleFrames(
       tickerAccent: COL_CRT_GREEN,
     });
     if (k >= 1 && k <= 4 && sprites.vfx_reload_clink) {
-      s.blitCentered(sprites.vfx_reload_clink, 160 + kickOffsets[k], 76, 1.15);
+      s.blitCentered(sprites.vfx_reload_clink, 160 + kickOffsets[k], 86, 1.15);
     }
     s.applyCrtScanlines(28);
     frames.push({
@@ -873,27 +935,27 @@ function renderRoundClearGif(sprites: SpriteLibrary, state: GameState): Rendered
       tickerAccent: COL_AMBER,
     });
 
-    s.fillRect(0, 20, NATIVE_W, 138, [4, 6, 10, 155]);
-    s.drawPanel(46, 42, 228, 92, {
+    s.fillRect(0, 20, NATIVE_W, 158, [4, 6, 10, 155]);
+    s.drawPanel(46, 50, 228, 94, {
       bg: [12, 16, 24, 248],
       border: pulse ? COL_AMBER : COL_CRT_GREEN,
       accent: COL_AMBER,
     });
 
-    s.text(`HẾT HIỆP ${prevRound} - SANG HIỆP ${state.round}!`, 160, 52, COL_AMBER, {
+    s.text(`HẾT HIỆP ${prevRound} - SANG HIỆP ${state.round}!`, 160, 60, COL_AMBER, {
       align: 'center',
     });
     s.text(
       truncatePixelText(`${winnerName} ĂN HIỆP ${prevRound}!`, 212, 1),
       160,
-      72,
+      80,
       COL_CRT_GREEN,
       { align: 'center' }
     );
-    s.text('HỒI FULL TIM + PHÁT ĐỒ MỚI!', 160, 92, COL_WHITE, {
+    s.text('HỒI FULL TIM + PHÁT ĐỒ MỚI!', 160, 100, COL_WHITE, {
       align: 'center',
     });
-    s.text('CHUẨN BỊ XÁO BĂNG ĐẠN...', 160, 112, COL_CRT_CYAN, {
+    s.text('CHUẨN BỊ XÁO BĂNG ĐẠN...', 160, 120, COL_CRT_CYAN, {
       align: 'center',
     });
 
@@ -977,7 +1039,7 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
       bannerColor: COL_DANGER_RED,
       tickerAccent: COL_DANGER_RED,
     });
-    s.blitCentered(sprites.vfx_muzzle_1, muzzleX, 75, 1.0);
+    s.blitCentered(sprites.vfx_muzzle_1, muzzleX, 85, 1.0);
     s.fillRect(0, 0, NATIVE_W, NATIVE_H, [255, 245, 210, 85]);
     s.applyCrtScanlines(24);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
@@ -1001,7 +1063,7 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
       tickerAccent: COL_DANGER_RED,
     });
     if (i < 3) {
-      s.blitCentered(sprites.vfx_muzzle_2, muzzleX, 75, 1.15 - i * 0.15);
+      s.blitCentered(sprites.vfx_muzzle_2, muzzleX, 85, 1.15 - i * 0.15);
     }
     if (i >= 1) {
       s.blitCentered(sprites.vfx_blood_hit, victimCx, victimCy, 0.9 + i * 0.08);
@@ -1033,7 +1095,7 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
       s.blitCentered(sprites.vfx_blood_hit, victimCx, victimCy, 1.0 - i * 0.15);
     }
     const arcX = Math.round(160 - dir * (i * 5));
-    const arcY = Math.round(74 - Math.sin(t * Math.PI) * 28 + t * 24);
+    const arcY = Math.round(84 - Math.sin(t * Math.PI) * 28 + t * 24);
     s.blitCentered(i < 4 ? sprites.shell_live : sprites.shell_spent, arcX, arcY, 0.9);
 
     s.text(`-${dmg} TIM!`, victimCx, Math.max(24, Math.round(victimCy - 12 - i * 4)), COL_DANGER_RED, {
@@ -1113,13 +1175,13 @@ function renderFireBlankGif(sprites: SpriteLibrary, state: GameState): RenderedB
     s.blitCentered(
       sprites.vfx_blank_puff,
       puffX + Math.round(dir * i * 2),
-      Math.round(74 - i * 3),
+      Math.round(84 - i * 3),
       0.75 + t * 0.4
     );
     if (i >= 1) {
       const st = (i - 1) / 4;
       const arcX = Math.round(160 - dir * (i * 4));
-      const arcY = Math.round(76 - Math.sin(st * Math.PI) * 20 + st * 20);
+      const arcY = Math.round(86 - Math.sin(st * Math.PI) * 20 + st * 20);
       s.blitCentered(sprites.shell_blank, arcX, arcY, 0.9);
     }
     s.applyCrtScanlines(28);
@@ -1196,21 +1258,21 @@ function renderItemUseGif(sprites: SpriteLibrary, state: GameState): RenderedBoa
       tickerAccent: accent,
     });
 
-    s.drawPanel(124, 46, 72, 62, {
+    s.drawPanel(124, 54, 72, 64, {
       bg: [10, 14, 20, 242],
       border: accent,
       accent,
     });
     if (sprites[vfxKey]) {
-      s.blitCentered(sprites[vfxKey], 160, 77, pulse);
+      s.blitCentered(sprites[vfxKey], 160, 86, pulse);
     }
     if (itemSprite) {
       const zoom = i < 3 ? 1.1 + i * 0.35 : 1.9 + Math.sin(t * Math.PI * 2) * 0.15;
-      s.blitCentered(itemSprite, 160, 77, zoom);
+      s.blitCentered(itemSprite, 160, 86, zoom);
     }
     if (vis.itemUsed === 'beer' && vis.ejectedShell) {
       const ej = vis.ejectedShell === 'live' ? sprites.shell_live : sprites.shell_blank;
-      const arcY = Math.round(77 - Math.sin(t * Math.PI) * 14);
+      const arcY = Math.round(86 - Math.sin(t * Math.PI) * 14);
       s.blitCentered(ej, 204, arcY, 1);
     }
     s.applyCrtScanlines(28);
@@ -1237,7 +1299,119 @@ function renderItemUseGif(sprites: SpriteLibrary, state: GameState): RenderedBoa
 }
 
 /**
- * 12.5 FPS VICTORY & PENALTY / POT PAYOUT ENDGAME GIF (LOOPS FOREVER: repeat = 0)!
+ * 12.5 FPS CALM BETWEEN-ROUNDS PAUSE & READY-UP GIF (LOOPS FOREVER: repeat = 0)!
+ * Gives players time to breathe, check round scores, banter in voice, and press Ready for Next Round!
+ */
+function renderBetweenRoundsGif(sprites: SpriteLibrary, state: GameState): RenderedBoardMedia {
+  const frames: GifFrameInput[] = [];
+  const totalFrames = 12;
+  const readyCount = getReadyCount(state);
+  const totalPlayers = state.players.length;
+  const nextRound = state.round + 1;
+  const winnerName = state.intermissionWinnerName ?? state.players[0].name;
+
+  for (let f = 0; f < totalFrames; f++) {
+    const surface = new PixelSurface(NATIVE_W, NATIVE_H, [6, 9, 13, 255]);
+    blitFullBg(surface, sprites.bg_table_normal, [120, 130, 145, 255]);
+    surface.fillRect(0, 0, NATIVE_W, NATIVE_H, [6, 9, 14, 155]);
+
+    const pulse = f % 6 < 3;
+
+    // Header
+    surface.fillRect(0, 0, NATIVE_W, 22, [7, 10, 14, 244]);
+    surface.fillRect(0, 22, NATIVE_W, 1, pulse ? COL_AMBER : COL_CRT_GREEN);
+    surface.text(`NGHỈ GIỮA HIỆP - XONG HIỆP ${state.round}/${state.maxRounds}`, 8, 7, COL_AMBER);
+    surface.text(`SẴN SÀNG: ${readyCount}/${totalPlayers}`, NATIVE_W - 8, 7, COL_CRT_GREEN, {
+      align: 'right',
+    });
+
+    // Winner Banner Box
+    surface.drawPanel(16, 30, 288, 52, {
+      bg: [10, 15, 22, 244],
+      border: pulse ? COL_AMBER : COL_CRT_GREEN,
+      accent: COL_CRT_GREEN,
+    });
+    surface.text(`KẾT THÚC HIỆP ${state.round}!`, 160, 38, COL_AMBER, { align: 'center' });
+    surface.text(
+      `${truncatePixelText(winnerName, 145, 1)} GIÀNH CHIẾN THẮNG HIỆP NÀY!`,
+      160,
+      53,
+      COL_CRT_GREEN,
+      { align: 'center' }
+    );
+    surface.text(
+      `HIỆP ${nextRound}: FULL TIM + PHÁT ĐỒ + XÁO ĐẠN MỚI`,
+      160,
+      68,
+      COL_CRT_CYAN,
+      { align: 'center' }
+    );
+
+    // Player Score & Ready Cards
+    const cardCount = state.players.length;
+    const gap = 8;
+    const totalW = 288;
+    const cardW = Math.floor((totalW - gap * (cardCount - 1)) / cardCount);
+    const startX = 16;
+
+    for (let i = 0; i < cardCount; i++) {
+      const p = state.players[i];
+      const cx = startX + i * (cardW + gap);
+      const cy = 90;
+      const cardH = 80;
+      const tier = getRankTierById(p.rankTierId || 1);
+
+      surface.drawPanel(cx, cy, cardW, cardH, {
+        bg: [10, 14, 20, 236],
+        border: p.ready ? COL_CRT_GREEN : COL_AMBER,
+        accent: tierColorRgba(tier),
+      });
+
+      surface.text(truncatePixelText(p.name, cardW - 10, 1), cx + cardW / 2, cy + 7, COL_WHITE, {
+        align: 'center',
+      });
+      if (sprites[tier.spriteKey]) {
+        surface.blitScaled(sprites[tier.spriteKey], cx + Math.floor(cardW / 2) - 10, cy + 19, 20, 20);
+      }
+      surface.text(`THẮNG: ${p.roundsWon} HIỆP`, cx + cardW / 2, cy + 43, COL_AMBER, {
+        align: 'center',
+      });
+
+      surface.fillRect(cx + 6, cy + 56, cardW - 12, 16, p.ready ? [16, 48, 26, 240] : [36, 24, 10, 230]);
+      surface.strokeRect(cx + 6, cy + 56, cardW - 12, 16, p.ready ? COL_CRT_GREEN : COL_AMBER, 1);
+      surface.text(
+        p.ready ? 'ĐÃ SẴN SÀNG' : 'CHỜ BẤM...',
+        cx + cardW / 2,
+        cy + 61,
+        p.ready ? COL_CRT_GREEN : COL_AMBER,
+        { align: 'center' }
+      );
+    }
+
+    drawBottomTicker(
+      surface,
+      `BẤM [SẴN SÀNG HIỆP ${nextRound}] KHI MỌI NGƯỜI ĐÃ SẴN SÀNG!`,
+      pulse ? COL_CRT_GREEN : COL_AMBER
+    );
+    surface.applyCrtScanlines(26);
+    frames.push({ surface, delayMs: FRAME_MS_IDLE });
+  }
+
+  return {
+    buffer: encodeAnimatedGif(frames, GIF_LOOP_FOREVER, OUTPUT_SCALE),
+    filename: `round_break_${state.matchId}_${state.lastVisual.seq}.gif`,
+    isAnimated: true,
+    loops: true,
+    width: NATIVE_W * OUTPUT_SCALE,
+    height: NATIVE_H * OUTPUT_SCALE,
+    frameCount: frames.length,
+    fps: Math.round(1000 / FRAME_MS_IDLE),
+    durationMs: sumFrameDuration(frames),
+  };
+}
+
+/**
+ * 12.5 FPS VICTORY & PENALTY / RANK DELTA ENDGAME GIF (LOOPS FOREVER: repeat = 0)!
  */
 function renderVictoryGif(sprites: SpriteLibrary, state: GameState): RenderedBoardMedia {
   const winnerSeat = state.winnerSeat ?? 0;
@@ -1253,61 +1427,81 @@ function renderVictoryGif(sprites: SpriteLibrary, state: GameState): RenderedBoa
       ? `SỐNG SÓT (${state.players.length}P)`
       : `TỶ SỐ ${state.players[0].roundsWon} - ${state.players[1].roundsWon}`;
 
+  const winTier = getRankTierById(state.settlement?.winnerTierId ?? winner.rankTierId ?? 1);
+  const loseTier = getRankTierById(loser.rankTierId ?? 1);
+
   for (let f = 0; f < totalFrames; f++) {
-    const surface = new PixelSurface(NATIVE_W, NATIVE_H);
-    surface.blit(sprites.bg_execution_victory, 0, 0);
+    const surface = new PixelSurface(NATIVE_W, NATIVE_H, [6, 9, 13, 255]);
+    blitFullBg(surface, sprites.bg_execution_victory);
 
     const pulse = f % 6 < 3;
     const bob = Math.round(Math.sin((f / totalFrames) * Math.PI * 2) * 2);
 
     surface.fillRect(0, 0, NATIVE_W, 24, [7, 10, 14, 238]);
     surface.fillRect(0, 24, NATIVE_W, 1, pulse ? COL_AMBER : COL_CRT_GREEN);
-    surface.text('TRẬN ĐẤU KẾT THÚC - KẺ SỐNG SÓT', NATIVE_W / 2, 8, COL_AMBER, {
-      align: 'center',
-    });
+    surface.text(
+      state.isRanked ? 'KẾT THÚC TRẬN RANK - TỔNG KẾT' : 'TRẬN ĐẤU KẾT THÚC - KẺ SỐNG SÓT',
+      NATIVE_W / 2,
+      8,
+      COL_AMBER,
+      { align: 'center' }
+    );
 
-    surface.drawPanel(10, 34, 140, 76, { border: COL_CRT_GREEN, accent: COL_AMBER });
-    surface.blitCentered(sprites.winner_skull, 36, 72 + bob, 1);
-    surface.text('CHIẾN THẮNG', 102, 44, COL_CRT_GREEN, { align: 'center' });
-    surface.text(truncatePixelText(winner.name, 82, 1), 102, 60, COL_WHITE, { align: 'center' });
-    surface.text(scoreLine, 102, 76, COL_AMBER, { align: 'center' });
-    if (state.settlement && state.settlement.winnerGain > 0) {
-      surface.text(`+${state.settlement.winnerGain} ĐIỂM`, 102, 92, COL_CRT_GREEN, {
+    // Winner panel
+    surface.drawPanel(10, 32, 144, 88, { border: COL_CRT_GREEN, accent: tierColorRgba(winTier) });
+    const winBadgeSpr = sprites[winTier.largeSpriteKey] ?? sprites.winner_skull;
+    surface.blitCentered(winBadgeSpr, 38, 72 + bob, 0.85);
+    surface.text('CHIẾN THẮNG', 106, 40, COL_CRT_GREEN, { align: 'center' });
+    surface.text(truncatePixelText(winner.name, 84, 1), 106, 55, COL_WHITE, { align: 'center' });
+    surface.text(scoreLine, 106, 70, COL_AMBER, { align: 'center' });
+    if (state.settlement && state.settlement.isRanked && state.settlement.winnerGain > 0) {
+      surface.text(`+${state.settlement.winnerGain} RP (${state.settlement.winnerBalance} RP)`, 106, 85, COL_CRT_GREEN, {
         align: 'center',
       });
+      surface.text(
+        state.settlement.promoted ? `LÊN ${winTier.shortName}!` : winTier.shortName,
+        106,
+        101,
+        state.settlement.promoted ? COL_AMBER : tierColorRgba(winTier),
+        { align: 'center' }
+      );
+    } else {
+      surface.text(winTier.shortName, 106, 88, tierColorRgba(winTier), { align: 'center' });
     }
 
-    surface.drawPanel(170, 34, 140, 76, { border: COL_DANGER_RED, accent: COL_DANGER_RED });
-    surface.blitCentered(sprites.skull_dead, 196, 72, 1);
-    surface.text('BẠI TRẬN', 260, 44, COL_DANGER_RED, { align: 'center' });
+    // Loser panel
+    surface.drawPanel(166, 32, 144, 88, { border: COL_DANGER_RED, accent: COL_DANGER_RED });
+    surface.blitCentered(sprites.skull_dead, 194, 72, 0.9);
+    surface.text('BẠI TRẬN', 258, 40, COL_DANGER_RED, { align: 'center' });
     surface.text(
       truncatePixelText(
         state.players.length > 2 ? `${state.players.length - 1} NGƯỜI THUA` : loser.name,
-        82,
+        84,
         1
       ),
-      260,
-      60,
+      258,
+      55,
       COL_MUTED,
       { align: 'center' }
     );
     surface.text(
-      state.betAmount > 0 ? `MẤT -${state.betAmount} ĐIỂM` : 'HẾT ĐIỆN TÍCH',
-      260,
-      78,
-      COL_DANGER_RED,
+      state.isRanked ? `MẤT -${state.rankStake} RP` : 'ĐẤU THƯỜNG',
+      258,
+      74,
+      state.isRanked ? COL_DANGER_RED : COL_MUTED,
       { align: 'center' }
     );
+    surface.text(loseTier.shortName, 258, 92, tierColorRgba(loseTier), { align: 'center' });
 
     if (state.penalty) {
-      surface.drawPanel(14, 116, 292, 38, {
+      surface.drawPanel(12, 128, 296, 42, {
         bg: [22, 10, 14, 236],
         border: pulse ? COL_DANGER_RED : COL_AMBER,
         accent: COL_AMBER,
       });
-      surface.blitCentered(sprites.hud_penalty_wheel, 34, 135 + (f % 2), 1);
-      surface.text(`HÌNH PHẠT: ${state.penalty.title}`, 56, 123, COL_AMBER);
-      surface.text(truncatePixelText(state.penalty.detail, 240, 1), 56, 137, COL_WHITE);
+      surface.blitCentered(sprites.hud_penalty_wheel, 32, 149 + (f % 2), 1);
+      surface.text(`HÌNH PHẠT: ${state.penalty.title}`, 54, 136, COL_AMBER);
+      surface.text(truncatePixelText(state.penalty.detail, 246, 1), 54, 151, COL_WHITE);
     }
 
     drawBottomTicker(
@@ -1337,6 +1531,9 @@ export function renderGameBoard(state: GameState): RenderedBoardMedia {
 
   if (state.phase === 'lobby') {
     return renderLobbyGif(sprites, state);
+  }
+  if (state.phase === 'round_intermission') {
+    return renderBetweenRoundsGif(sprites, state);
   }
   if (state.phase === 'finished') {
     return renderVictoryGif(sprites, state);
@@ -1460,7 +1657,8 @@ export function renderPrivateIntelCard(intel: PrivateIntel): RenderedBoardMedia 
 }
 
 /**
- * Renders a razor-sharp 640x360 Industrial CRT Pixel Art Top-10 Leaderboard PNG card!
+ * Renders a razor-sharp 640x400 Industrial CRT Pixel Art Top-9 Ranked Leaderboard PNG card
+ * complete with Pixel Art Rank Tier Emblems!
  */
 export function renderLeaderboardCard(
   entries: PlayerLedgerEntry[],
@@ -1468,61 +1666,66 @@ export function renderLeaderboardCard(
 ): RenderedBoardMedia {
   const sprites = loadSpriteLibrary();
   const surface = new PixelSurface(NATIVE_W, NATIVE_H, [7, 10, 14, 255]);
-  if (sprites.bg_execution_victory) {
-    surface.blit(sprites.bg_execution_victory, 0, 0, [110, 118, 130, 255]);
-  }
+  blitFullBg(surface, sprites.bg_execution_victory, [110, 118, 130, 255]);
   surface.fillRect(0, 0, NATIVE_W, NATIVE_H, [6, 9, 13, 185]);
 
   // Header
   surface.fillRect(0, 0, NATIVE_W, 22, [8, 12, 18, 245]);
   surface.fillRect(0, 22, NATIVE_W, 1, COL_AMBER);
-  surface.text('BẢNG XẾP HẠNG CÒ QUAY SHOTGUN', 8, 7, COL_AMBER);
-  surface.text(truncatePixelText(serverName, 92, 1), NATIVE_W - 8, 7, COL_CRT_CYAN, {
+  surface.text('BẢNG XẾP HẠNG RANK CÒ QUAY', 8, 7, COL_AMBER);
+  surface.text(truncatePixelText(serverName, 104, 1), NATIVE_W - 8, 7, COL_CRT_CYAN, {
     align: 'right',
   });
 
   // Table frame
-  surface.drawPanel(8, 27, NATIVE_W - 16, 128, {
-    bg: [9, 13, 19, 236],
+  surface.drawPanel(6, 27, NATIVE_W - 12, 147, {
+    bg: [9, 13, 19, 238],
     border: COL_BORDER_STEEL,
     accent: COL_CRT_GREEN,
   });
 
   // Column labels
-  surface.fillRect(10, 29, NATIVE_W - 20, 12, [16, 22, 32, 245]);
-  surface.text('#', 16, 32, COL_MUTED);
-  surface.text('CAO THỦ', 36, 32, COL_MUTED);
-  surface.text('ĐIỂM', 194, 32, COL_AMBER, { align: 'right' });
-  surface.text('THẮNG/THUA', 262, 32, COL_CRT_GREEN, { align: 'right' });
-  surface.text('CHUỖI', 306, 32, COL_CRT_CYAN, { align: 'right' });
+  surface.fillRect(8, 29, NATIVE_W - 16, 12, [16, 22, 32, 245]);
+  surface.text('#', 13, 32, COL_MUTED);
+  surface.text('CAO THỦ', 32, 32, COL_MUTED);
+  surface.text('BẬC RANK', 142, 32, COL_CRT_CYAN);
+  surface.text('RP', 230, 32, COL_AMBER, { align: 'right' });
+  surface.text('W/L', 276, 32, COL_CRT_GREEN, { align: 'right' });
+  surface.text('CHUỖI', 310, 32, COL_CRT_CYAN, { align: 'right' });
 
-  const top = entries.slice(0, 8);
+  const top = entries.slice(0, 9);
   if (top.length === 0) {
-    surface.text('CHƯA CÓ AI LÊN BẢNG - DÙNG /COQUAY ĐỂ MỞ BÀN!', 160, 84, COL_MUTED, {
+    surface.text('CHƯA CÓ AI ĐẤU RANK - DÙNG /COQUAY RANK:BẬT!', 160, 96, COL_MUTED, {
       align: 'center',
     });
   } else {
     for (let i = 0; i < top.length; i++) {
       const e = top[i];
-      const ry = 44 + i * 13;
+      const tier = getRankTierForPoints(e.points);
+      const tierCol = tierColorRgba(tier);
+      const ry = 44 + i * 14;
       if (i % 2 === 0) {
-        surface.fillRect(10, ry - 1, NATIVE_W - 20, 12, [14, 19, 27, 170]);
+        surface.fillRect(8, ry - 1, NATIVE_W - 16, 13, [14, 19, 27, 175]);
       }
       const rankCol: RGBA =
         i === 0 ? COL_AMBER : i === 1 ? COL_CRT_CYAN : i === 2 ? COL_CRT_GREEN : COL_WHITE;
-      surface.text(`#${i + 1}`, 15, ry + 2, rankCol);
-      surface.text(truncatePixelText(e.name, 108, 1), 36, ry + 2, i === 0 ? COL_AMBER : COL_WHITE);
-      surface.text(String(e.points), 194, ry + 2, COL_AMBER, { align: 'right' });
-      surface.text(`${e.wins}W/${e.losses}L`, 262, ry + 2, COL_CRT_GREEN, { align: 'right' });
-      surface.text(`X${e.winStreak}`, 306, ry + 2, COL_CRT_CYAN, {
-        align: 'right',
-      });
+      surface.text(`#${i + 1}`, 12, ry + 3, rankCol);
+      surface.text(truncatePixelText(e.name, 96, 1), 32, ry + 3, i === 0 ? COL_AMBER : COL_WHITE);
+
+      const badge = sprites[tier.spriteKey];
+      if (badge) {
+        surface.blitScaled(badge, 140, ry, 12, 12);
+      }
+      surface.text(truncatePixelText(tier.shortName, 58, 1), 155, ry + 3, tierCol);
+      surface.text(`${e.points}`, 230, ry + 3, COL_AMBER, { align: 'right' });
+      surface.text(`${e.wins}/${e.losses}`, 276, ry + 3, COL_CRT_GREEN, { align: 'right' });
+      surface.text(`X${e.winStreak}`, 310, ry + 3, COL_CRT_CYAN, { align: 'right' });
     }
   }
 
   drawBottomTicker(
     surface,
-    'DÙNG /COQUAY DIEMDANH NHẬN +500 ĐIỂM MỖI NGÀY!',
+    'RANK +-2 RP/TRẬN - XEM 8 BẬC BẰNG /COQUAY RANK',
     COL_AMBER
   );
   surface.applyCrtScanlines(26);
@@ -1530,6 +1733,145 @@ export function renderLeaderboardCard(
   return {
     buffer: surface.upscaleNearest(OUTPUT_SCALE).toPngBuffer(),
     filename: `bxh_${Date.now()}.png`,
+    isAnimated: false,
+    loops: false,
+    width: NATIVE_W * OUTPUT_SCALE,
+    height: NATIVE_H * OUTPUT_SCALE,
+    frameCount: 1,
+    fps: 0,
+    durationMs: 0,
+  };
+}
+
+/**
+ * Renders a 640x400 Pixel Art Player Rank Profile & Full 8-Tier Rank Ladder Showcase PNG!
+ */
+export function renderRankProfileCard(params: {
+  playerName: string;
+  entry?: PlayerLedgerEntry;
+  serverRank: number;
+  totalPlayers: number;
+}): RenderedBoardMedia {
+  const sprites = loadSpriteLibrary();
+  const points = params.entry?.points ?? 0;
+  const wins = params.entry?.wins ?? 0;
+  const losses = params.entry?.losses ?? 0;
+  const bestStreak = params.entry?.bestStreak ?? 0;
+  const tier = getRankTierForPoints(points);
+  const tierCol = tierColorRgba(tier);
+  const winRate = wins + losses > 0 ? Math.round((wins / (wins + losses)) * 100) : 0;
+
+  const surface = new PixelSurface(NATIVE_W, NATIVE_H, [7, 10, 14, 255]);
+  blitFullBg(surface, sprites.bg_lobby, [100, 110, 125, 255]);
+  surface.fillRect(0, 0, NATIVE_W, NATIVE_H, [6, 9, 14, 185]);
+
+  // Header
+  surface.fillRect(0, 0, NATIVE_W, 22, [8, 12, 18, 245]);
+  surface.fillRect(0, 22, NATIVE_W, 1, tierCol);
+  surface.text('HỒ SƠ RANK CÒ QUAY SHOTGUN', 8, 7, tierCol);
+  surface.text(
+    params.serverRank > 0 ? `HẠNG #${params.serverRank}/${params.totalPlayers}` : 'CHƯA XẾP HẠNG',
+    NATIVE_W - 8,
+    7,
+    COL_AMBER,
+    { align: 'right' }
+  );
+
+  // Top Player Showcase Panel (y=27..94)
+  surface.drawPanel(8, 27, 304, 67, {
+    bg: [10, 14, 21, 242],
+    border: tierCol,
+    accent: COL_AMBER,
+  });
+
+  // Big 48x48 Rank Emblem on Left
+  surface.fillRect(15, 34, 54, 54, [7, 10, 15, 255]);
+  surface.strokeRect(15, 34, 54, 54, tierCol, 1);
+  const lgBadge = sprites[tier.largeSpriteKey] ?? sprites[tier.spriteKey];
+  if (lgBadge) {
+    surface.blitCentered(lgBadge, 42, 61, 1);
+  }
+
+  surface.text(truncatePixelText(params.playerName, 140, 1), 78, 34, COL_WHITE);
+  surface.text(`BẬC: ${tier.shortName}`, 78, 46, tierCol);
+  surface.text(`${points} RP`, 304, 34, COL_AMBER, { align: 'right' });
+  surface.text(`${wins}W/${losses}L (${winRate}%)`, 304, 46, COL_CRT_GREEN, { align: 'right' });
+  surface.text(`CHUỖI MAX: X${bestStreak}`, 304, 58, COL_CRT_CYAN, { align: 'right' });
+
+  surface.text(truncatePixelText(tier.tagline, 140, 1), 78, 58, COL_MUTED);
+
+  // Progress bar to next tier
+  const barX = 78;
+  const barY = 72;
+  const barW = 224;
+  const barH = 12;
+  surface.fillRect(barX, barY, barW, barH, [16, 22, 32, 255]);
+  surface.strokeRect(barX, barY, barW, barH, [60, 72, 88, 255], 1);
+
+  if (tier.nextPoints !== null) {
+    const span = Math.max(1, tier.nextPoints - tier.minPoints);
+    const pct = Math.max(0, Math.min(1, (points - tier.minPoints) / span));
+    const fillW = Math.round((barW - 2) * pct);
+    if (fillW > 0) {
+      surface.fillRect(barX + 1, barY + 1, fillW, barH - 2, tierCol);
+    }
+    const nextTier = getRankTierById(tier.id + 1);
+    surface.text(
+      `${points}/${tier.nextPoints} RP -> ${nextTier.shortName}`,
+      barX + barW / 2,
+      barY + 3,
+      COL_WHITE,
+      { align: 'center' }
+    );
+  } else {
+    surface.fillRect(barX + 1, barY + 1, barW - 2, barH - 2, COL_CRT_GREEN);
+    surface.text('ĐỈNH CAO HUYỀN THOẠI CHỦ SÒNG!', barX + barW / 2, barY + 3, [6, 12, 8, 255], {
+      align: 'center',
+      shadow: false,
+    });
+  }
+
+  // Bottom 8-Tier Rank Ladder Grid (4x2, y=99..174)
+  const cellW = 73;
+  const cellH = 35;
+  const gapX = 4;
+  const gapY = 5;
+  const gridX = 8;
+  const gridY = 99;
+
+  for (let i = 0; i < RANK_TIERS.length; i++) {
+    const t = RANK_TIERS[i];
+    const col = i % 4;
+    const row = Math.floor(i / 4);
+    const cx = gridX + col * (cellW + gapX);
+    const cy = gridY + row * (cellH + gapY);
+    const isCurrent = t.id === tier.id;
+    const cRgba = tierColorRgba(t);
+
+    surface.drawPanel(cx, cy, cellW, cellH, {
+      bg: isCurrent ? [18, 32, 24, 246] : [10, 14, 20, 232],
+      border: isCurrent ? COL_CRT_GREEN : [48, 56, 68, 255],
+      accent: isCurrent ? COL_AMBER : cRgba,
+    });
+
+    surface.text(t.shortName, cx + Math.floor(cellW / 2), cy + 5, cRgba, { align: 'center' });
+    const spr = sprites[t.spriteKey];
+    if (spr) {
+      surface.blitScaled(spr, cx + 6, cy + 16, 15, 15);
+    }
+    surface.text(`${t.minPoints}+ RP`, cx + 25, cy + 20, isCurrent ? COL_CRT_GREEN : COL_MUTED);
+  }
+
+  drawBottomTicker(
+    surface,
+    'RANK +-2 RP/TRẬN - MULTI 4P THẮNG ĂN TRỌN +6 RP!',
+    tierCol
+  );
+  surface.applyCrtScanlines(26);
+
+  return {
+    buffer: surface.upscaleNearest(OUTPUT_SCALE).toPngBuffer(),
+    filename: `rank_${Date.now()}.png`,
     isAnimated: false,
     loops: false,
     width: NATIVE_W * OUTPUT_SCALE,

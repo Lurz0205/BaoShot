@@ -18,6 +18,7 @@ import {
   getOpponentSeat,
   getPlayerSeatById,
   setPlayerNameAndReady,
+  setPlayerReadyForNextRound,
   shootShotgun,
   startMultiMatchNow,
   togglePlayerUnready,
@@ -28,7 +29,12 @@ import {
   decideDealerMove,
   type DealerMemory,
 } from '../game/dealer-ai';
-import { EconomyStore } from '../game/economy';
+import {
+  EconomyStore,
+  RANK_STAKE_POINTS,
+  RANK_TIERS,
+  getRankTierById,
+} from '../game/economy';
 import {
   ITEM_CATALOG,
   type ActionResult,
@@ -43,10 +49,11 @@ import {
   buildBoardPayloadWithMeta,
   buildLeaderboardPayload,
   buildPrivateIntelPayload,
+  buildRankProfilePayload,
   buildReadyNameModal,
   parseCustomId,
 } from './board-payload';
-import { ITEM_PIXEL_EMOJI, pxText } from './pixel-emojis';
+import { ITEM_PIXEL_EMOJI, pxText, rankPixelEmoji } from './pixel-emojis';
 import { VoiceSfxManager } from './voice-sfx';
 
 interface ActiveSession {
@@ -141,12 +148,23 @@ export class GameSessionManager {
     if (!existing) return;
     this.sessionsByChannel.delete(channelId);
     this.sessionsByMatchId.delete(existing.state.matchId);
+    this.voice.clearMatchVoices(existing.state.matchId);
     if (
       existing.state.guildId &&
       !this.hasOtherSessionsInGuild(existing.state.guildId, channelId)
     ) {
       this.voice.leaveGuild(existing.state.guildId);
     }
+  }
+
+  private getPlayerRankSnapshot(
+    guildId: string | undefined,
+    userId: string,
+    name: string
+  ): { rankTierId: number; rankPoints: number } {
+    const pts = this.economy.getPlayerPoints(guildId, userId, name);
+    const tier = this.economy.getPlayerTier(guildId, userId, name);
+    return { rankTierId: tier.id, rankPoints: pts };
   }
 
   private buildPayloadWithMeta(state: GameState, lockControls = false) {
@@ -158,13 +176,15 @@ export class GameSessionManager {
 
   private triggerSyncedAudio(
     state: GameState,
-    res: Pick<ActionResult, 'soundEffect' | 'soundDelayMs' | 'ttsNarration'>
+    res: Pick<ActionResult, 'soundEffect' | 'soundDelayMs' | 'ttsNarration' | 'voiceCue'>
   ): void {
     if (!state.guildId) return;
     this.voice.scheduleSyncedAudio(state.guildId, {
+      matchId: state.matchId,
       sfx: res.soundEffect,
       delayMs: res.soundDelayMs ?? 0,
       tts: res.ttsNarration,
+      voiceCue: res.voiceCue,
     });
   }
 
@@ -183,7 +203,9 @@ export class GameSessionManager {
   }
 
   /**
-   * Settles points / bet pot once when a match transitions to `finished`.
+   * Settles Ranked RP (±2 RP fixed stake) once when a match transitions to `finished`,
+   * and immediately updates each player's rankTierId/rankPoints so the Victory GIF shows
+   * their fresh badge and promotion!
    */
   private settleIfFinished(state: GameState): void {
     if (state.phase !== 'finished' || state.settlement) return;
@@ -191,18 +213,38 @@ export class GameSessionManager {
     const winner = state.players[winnerSeat];
     if (!winner) return;
     const losers = state.players.filter((p) => p.seat !== winnerSeat && Boolean(p.id));
-    const settled = this.economy.settleMatch({
+    const settled = this.economy.settleRankedMatch({
       guildId: state.guildId,
       mode: state.mode,
-      betAmount: state.betAmount,
+      isRanked: state.isRanked,
       winner: { id: winner.id, name: winner.name, isBot: winner.isBot },
       losers: losers.map((l) => ({ id: l.id, name: l.name, isBot: l.isBot })),
     });
+
+    if (!winner.isBot) {
+      winner.rankPoints = settled.winnerBalance;
+      winner.rankTierId = settled.winnerNewTier.id;
+    }
+    for (const lc of settled.loserChanges) {
+      const lp = state.players.find((p) => p.id === lc.userId);
+      if (lp && !lp.isBot) {
+        lp.rankPoints = lc.balance;
+        lp.rankTierId = lc.newTier.id;
+      }
+    }
+
     state.settlement = {
-      betAmount: settled.betAmount,
+      isRanked: settled.isRanked,
+      stakePerPlayer: settled.stakePerPlayer,
       potTotal: settled.potTotal,
       winnerGain: settled.winnerGain,
       winnerBalance: settled.winnerBalance,
+      winnerTierId: settled.winnerNewTier.id,
+      winnerTierName: settled.winnerNewTier.name,
+      promoted: settled.promoted,
+      demotedLoserNames: settled.loserChanges
+        .filter((lc) => lc.demoted)
+        .map((lc) => lc.name),
     };
   }
 
@@ -222,10 +264,13 @@ export class GameSessionManager {
   }
 
   /**
-   * Runs the full locked presentation lifecycle after any action (Match Start, Shoot, Item):
-   * 1) Wait for current GIF + Voice SFX/TTS to finish.
-   * 2) If a Reload Rack or Next Round cutscene is queued, play it (with reload.ogg + TTS) and wait for it too!
-   * 3) Then either hand off to Solo Dealer AI or unlock buttons cleanly for the next human player!
+   * Runs the full 2-stage presentation lifecycle after any action (Match Start, Shoot, Item, Round Start):
+   * 1) ALWAYS wait for the current play-once GIF (e.g. lethal gunshot!) + Voice SFX/TTS to finish.
+   * 2) If a transition was queued:
+   *    - `finish_match` -> settle Ranked RP, show Victory GIF + endgame menu, speak winner voice, clear match voices!
+   *    - `round_break` -> enter calm Between-Rounds Ready-Up screen (unlocked so players click Ready!).
+   *    - `reload_rack` -> play Reload Shuffle GIF (locked) + reload.ogg + wait!
+   * 3) If still in `playing`: hand off to Solo Dealer AI or unlock buttons for the next human turn!
    */
   private async completeActionLifecycle(
     session: ActiveSession,
@@ -234,19 +279,49 @@ export class GameSessionManager {
   ): Promise<void> {
     const { state, boardMessage } = session;
 
-    // 1) Wait for the first GIF + TTS to finish BEFORE allowing any interaction or next transition!
+    // 1) Wait for the first GIF + TTS to finish completely BEFORE transitioning!
     await this.waitForGifAndVoice(state, gifDurationMs);
 
-    // 2) Play queued Reload Rack (27f) or Round Clear + Reload (35f) cutscene!
+    // 2) Handle queued two-stage transition (`finish_match`, `round_break`, `reload_rack`)
     if (res.hasPendingTransition && state.pendingTransition && boardMessage) {
+      const kind = state.pendingTransition.kind;
       const transRes = applyPendingTransition(state);
       if (transRes.ok) {
-        this.voice.prefetchTts(state.guildId, transRes.ttsNarration);
+        if (kind === 'finish_match') {
+          this.settleIfFinished(state);
+          this.voice.prefetchTts(state.guildId, transRes.ttsNarration, state.matchId, transRes.voiceCue);
+          const { payload } = this.buildPayloadWithMeta(state, false);
+          try {
+            await boardMessage.edit(payload);
+          } catch (err) {
+            console.error('[board-edit] Failed rendering victory transition:', err);
+          }
+          this.triggerSyncedAudio(state, transRes);
+          await this.voice.waitUntilQuiet(state.guildId, MAX_AUDIO_LOCK_WAIT_MS);
+          this.voice.clearMatchVoices(state.matchId);
+          return;
+        }
+
+        if (kind === 'round_break') {
+          this.voice.prefetchTts(state.guildId, transRes.ttsNarration, state.matchId, transRes.voiceCue);
+          const { payload } = this.buildPayloadWithMeta(state, false);
+          try {
+            await boardMessage.edit(payload);
+          } catch (err) {
+            console.error('[board-edit] Failed rendering between-rounds intermission:', err);
+          }
+          this.triggerSyncedAudio(state, transRes);
+          // Stay calmly on Between-Rounds screen until players click [Sẵn Sàng Hiệp X]!
+          return;
+        }
+
+        // kind === 'reload_rack'
+        this.voice.prefetchTts(state.guildId, transRes.ttsNarration, state.matchId, transRes.voiceCue);
         const { payload, media } = this.buildPayloadWithMeta(state, true);
         try {
           await boardMessage.edit(payload);
         } catch (err) {
-          console.error('[board-edit] Failed rendering reload/round transition:', err);
+          console.error('[board-edit] Failed rendering reload rack transition:', err);
           return;
         }
         this.triggerSyncedAudio(state, transRes);
@@ -257,8 +332,10 @@ export class GameSessionManager {
     // 3) Hand off to Dealer AI or cleanly unlock controls for the next human turn!
     if (state.phase === 'playing' && state.players[state.currentTurn]?.isBot) {
       await this.runDealerTurnLoop(session);
-    } else {
+    } else if (state.phase === 'playing') {
       await this.unlockControlsInPlace(session);
+    } else if (state.phase === 'finished') {
+      this.voice.clearMatchVoices(state.matchId);
     }
   }
 
@@ -289,8 +366,8 @@ export class GameSessionManager {
       return;
     }
 
-    if (sub === 'diemdanh') {
-      await this.handleDailyCommand(interaction);
+    if (sub === 'rank') {
+      await this.handleRankCommand(interaction);
       return;
     }
 
@@ -311,7 +388,7 @@ export class GameSessionManager {
     }
 
     const enablePenalty = interaction.options.getBoolean('hinh_phat') ?? true;
-    const betAmount = Math.max(0, interaction.options.getInteger('cuoc') ?? 0);
+    const isRanked = interaction.options.getBoolean('rank') ?? true;
     const defaultRounds: 1 | 3 = sub === 'multi' ? 1 : 3;
     const rawRounds = interaction.options.getInteger('so_hiep');
     const maxRounds: 1 | 3 = rawRounds === 1 ? 1 : rawRounds === 3 ? 3 : defaultRounds;
@@ -322,18 +399,11 @@ export class GameSessionManager {
 
     const hostName = getDisplayName(interaction.member, interaction.user.username);
     const guildId = interaction.guildId ?? undefined;
+    const hostRank = this.getPlayerRankSnapshot(guildId, interaction.user.id, hostName);
 
-    // Validate host's point balance if betting > 0
-    const hostBalance = this.economy.getBalance(guildId, interaction.user.id, hostName);
-    if (betAmount > 0 && hostBalance < betAmount) {
-      await interaction.reply({
-        content: `Bạn không đủ điểm để mở kèo cược **${betAmount.toLocaleString('vi-VN')} điểm** (Hiện có: **${hostBalance.toLocaleString('vi-VN')} điểm**). Dùng \`/coquay diemdanh\` để nhận thêm điểm!`,
-        flags: MessageFlags.Ephemeral,
-      });
-      return;
-    }
-
-    let invitedOpponent: { id: string; name: string } | undefined;
+    let invitedOpponent:
+      | { id: string; name: string; rankTierId?: number; rankPoints?: number }
+      | undefined;
     if (sub === 'pvp') {
       const oppUser = interaction.options.getUser('doi_thu');
       if (oppUser) {
@@ -351,7 +421,13 @@ export class GameSessionManager {
           });
           return;
         }
-        invitedOpponent = { id: oppUser.id, name: oppUser.username };
+        const oppRank = this.getPlayerRankSnapshot(guildId, oppUser.id, oppUser.username);
+        invitedOpponent = {
+          id: oppUser.id,
+          name: oppUser.username,
+          rankTierId: oppRank.rankTierId,
+          rankPoints: oppRank.rankPoints,
+        };
       }
     }
 
@@ -371,11 +447,13 @@ export class GameSessionManager {
       guildId,
       hostId: interaction.user.id,
       hostName,
+      hostRankTierId: hostRank.rankTierId,
+      hostRankPoints: hostRank.rankPoints,
       mode,
       invitedOpponent,
       maxRounds,
       maxPlayers,
-      betAmount,
+      isRanked,
       enablePenalty,
     });
 
@@ -384,14 +462,15 @@ export class GameSessionManager {
     state.messageId = replyMsg.id;
 
     if (guildId && this.voice.isConnected(guildId)) {
-      const betSpeak =
-        betAmount > 0 ? ` Mức cược ${betAmount} điểm một người.` : '';
+      const rankSpeak = isRanked
+        ? ` Trận đấu Rank cố định ${RANK_STAKE_POINTS} điểm mỗi người.`
+        : '';
       const lobbyIntro =
         mode === 'dealer'
-          ? `Bàn Cò Quay solo đã mở!${betSpeak} ${hostName}, hãy nhập tên và bấm sẵn sàng để đối đầu Chủ Sòng.`
+          ? `Bàn Cò Quay solo đã mở!${rankSpeak} ${hostName}, hãy nhập tên và bấm sẵn sàng để đối đầu Chủ Sòng.`
           : mode === 'multi'
-            ? `Bàn Cò Quay Multiplayer tối đa ${maxPlayers} người đã mở!${betSpeak} Mọi người bấm nhập tên và sẵn sàng ngay nào!`
-            : `Bàn Cò Quay 1 đấu 1 đã mở!${betSpeak} Cả hai người hãy nhập tên và bấm sẵn sàng.`;
+            ? `Bàn Cò Quay Multiplayer tối đa ${maxPlayers} người đã mở!${rankSpeak} Mọi người bấm nhập tên và sẵn sàng ngay nào!`
+            : `Bàn Cò Quay 1 đấu 1 đã mở!${rankSpeak} Cả hai người hãy nhập tên và bấm sẵn sàng.`;
       this.voice.speakVietnamese(guildId, lobbyIntro);
     }
 
@@ -412,7 +491,7 @@ export class GameSessionManager {
     await interaction.deferReply();
     const guildId = interaction.guildId ?? undefined;
     const callerName = getDisplayName(interaction.member, interaction.user.username);
-    const callerBalance = this.economy.getBalance(guildId, interaction.user.id, callerName);
+    const callerPoints = this.economy.getPlayerPoints(guildId, interaction.user.id, callerName);
     const entries = this.economy.getTopLeaderboard(guildId, 10);
     const callerRank = this.economy.getPlayerRank(guildId, interaction.user.id);
     const serverName = interaction.guild?.name ?? 'CÒ QUAY';
@@ -421,31 +500,29 @@ export class GameSessionManager {
       entries,
       serverName,
       callerRank,
-      callerBalance,
+      callerPoints,
     });
     await interaction.editReply(payload);
   }
 
-  private async handleDailyCommand(
+  private async handleRankCommand(
     interaction: ChatInputCommandInteraction
   ): Promise<void> {
+    await interaction.deferReply();
     const guildId = interaction.guildId ?? undefined;
-    const name = getDisplayName(interaction.member, interaction.user.username);
-    const res = this.economy.claimDaily(guildId, interaction.user.id, name);
+    const targetUser = interaction.options.getUser('nguoi_choi') ?? interaction.user;
+    const targetName =
+      targetUser.id === interaction.user.id
+        ? getDisplayName(interaction.member, interaction.user.username)
+        : targetUser.username;
 
-    if (res.ok) {
-      const msg = res.isBailout
-        ? `${pxText('px_crown', '[CỨU TRỢ]')} Cháy túi rồi à? Chủ Sòng tài trợ khẩn cấp **+${res.added.toLocaleString('vi-VN')} điểm**! Số dư hiện tại: **${res.balance.toLocaleString('vi-VN')} điểm**.`
-        : `${pxText('px_crown', '[ĐIỂM DANH]')} Điểm danh thành công! Nhận ngay **+${res.added.toLocaleString('vi-VN')} điểm**. Số dư hiện tại: **${res.balance.toLocaleString('vi-VN')} điểm**.`;
-      await interaction.reply({ content: msg, flags: MessageFlags.Ephemeral });
-      return;
-    }
-
-    const hrs = Math.ceil((res.remainingMs ?? 0) / (60 * 60 * 1000));
-    await interaction.reply({
-      content: `Bạn đã điểm danh hôm nay rồi (còn khoảng **${hrs} giờ** nữa). Số dư hiện tại: **${res.balance.toLocaleString('vi-VN')} điểm**.`,
-      flags: MessageFlags.Ephemeral,
+    const entry = this.economy.ensurePlayer(guildId, targetUser.id, targetName);
+    const rankInfo = this.economy.getPlayerRank(guildId, targetUser.id);
+    const payload = buildRankProfilePayload({
+      entry,
+      serverRank: { rank: rankInfo.rank, totalPlayers: rankInfo.totalPlayers },
     });
+    await interaction.editReply(payload);
   }
 
   private async handleVoiceSlashCommand(
@@ -462,7 +539,8 @@ export class GameSessionManager {
     const activeSession = this.sessionsByChannel.get(interaction.channelId);
     if (
       activeSession &&
-      activeSession.state.phase === 'playing' &&
+      (activeSession.state.phase === 'playing' ||
+        activeSession.state.phase === 'round_intermission') &&
       getPlayerSeatById(activeSession.state, interaction.user.id) === null
     ) {
       await interaction.reply({
@@ -500,16 +578,29 @@ export class GameSessionManager {
       return;
     }
 
+    // If a match is already running, pre-warm natural Vietnamese player-name sentences immediately!
+    if (activeSession && activeSession.state.phase !== 'lobby') {
+      this.voice.warmMatchVoices(
+        activeSession.state.matchId,
+        interaction.guildId,
+        activeSession.state.players,
+        activeSession.state.mode === 'multi'
+      );
+    }
+
     this.voice.scheduleSyncedAudio(interaction.guildId, {
       sfx: 'reload',
       delayMs: 100,
-      tts: 'Đã kết nối âm thanh và bình luận viên Cò Quay Shotgun!',
+      voiceCue: {
+        clipId: 'match_start_1',
+        fallbackText: 'Đã kết nối âm thanh và bình luận viên Cò Quay Shotgun!',
+      },
     });
     if (activeSession?.boardMessage) {
       await this.unlockControlsInPlace(activeSession);
     }
     await interaction.editReply(
-      `${pxText('px_voice', '[VOICE]')} Đã vào kênh **${vc.name}** — tiếng súng đồng bộ GIF và bình luận tiếng Việt đã bật!`
+      `${pxText('px_voice', '[VOICE]')} Đã vào kênh **${vc.name}** — tiếng súng đồng bộ GIF và giọng bình luận 0ms đã bật!`
     );
   }
 
@@ -611,7 +702,7 @@ export class GameSessionManager {
       return { allowed: true };
     }
 
-    // Playing or Finished phase: STRICTLY only seated players!
+    // Playing, Round Intermission, or Finished phase: STRICTLY only seated players!
     const seat = getPlayerSeatById(state, userId);
     if (seat === null) {
       return {
@@ -656,22 +747,14 @@ export class GameSessionManager {
     }
 
     const rawName = interaction.fields.getTextInputValue(READY_NAME_INPUT_ID);
-
-    // Check bet balance before accepting Ready!
-    if (state.betAmount > 0) {
-      const bal = this.economy.getBalance(state.guildId, userId, rawName);
-      if (bal < state.betAmount) {
-        await interaction.reply({
-          content: `Bàn này cược **${state.betAmount.toLocaleString('vi-VN')} điểm**, bạn mới có **${bal.toLocaleString('vi-VN')} điểm**. Dùng \`/coquay diemdanh\` để nhận thêm điểm!`,
-          flags: MessageFlags.Ephemeral,
-        });
-        return;
-      }
-    }
+    const rankSnapshot = this.getPlayerRankSnapshot(state.guildId, userId, rawName);
 
     session.busy = true;
     try {
-      const res = setPlayerNameAndReady(state, userId, rawName);
+      const res = setPlayerNameAndReady(state, userId, rawName, Math.random, {
+        tierId: rankSnapshot.rankTierId,
+        points: rankSnapshot.rankPoints,
+      });
       if (!res.ok) {
         await interaction.reply({
           content: res.error ?? 'Không thể xác nhận sẵn sàng.',
@@ -695,7 +778,17 @@ export class GameSessionManager {
       }
 
       const matchJustStarted = state.phase === 'playing';
-      this.voice.prefetchTts(state.guildId, res.ttsNarration);
+      if (matchJustStarted) {
+        // Pre-warm natural whole-sentence player-name announcements in the background!
+        this.voice.warmMatchVoices(
+          state.matchId,
+          state.guildId,
+          state.players,
+          state.mode === 'multi'
+        );
+      }
+
+      this.voice.prefetchTts(state.guildId, res.ttsNarration, state.matchId, res.voiceCue);
 
       // If match just started -> lock controls while the 27f Reload Shuffle GIF + TTS play!
       const { payload, media } = this.buildPayloadWithMeta(state, matchJustStarted);
@@ -783,7 +876,13 @@ export class GameSessionManager {
           return;
         }
         await interaction.deferUpdate();
-        this.voice.prefetchTts(state.guildId, res.ttsNarration);
+        this.voice.warmMatchVoices(
+          state.matchId,
+          state.guildId,
+          state.players,
+          state.mode === 'multi'
+        );
+        this.voice.prefetchTts(state.guildId, res.ttsNarration, state.matchId, res.voiceCue);
         const { payload, media } = this.buildPayloadWithMeta(state, true);
         await interaction.editReply(payload);
         this.triggerSyncedAudio(state, res);
@@ -808,6 +907,38 @@ export class GameSessionManager {
         }
         await interaction.deferUpdate();
         await interaction.editReply(this.buildPayloadWithMeta(state, false).payload);
+      } finally {
+        session.busy = false;
+      }
+      return;
+    }
+
+    // 3b) Between-Rounds Ready-Up button!
+    if (parsed.action === 'round_ready' && interaction.isButton()) {
+      session.busy = true;
+      try {
+        const res = setPlayerReadyForNextRound(state, userId);
+        if (!res.ok) {
+          await interaction.reply({
+            content: res.error ?? 'Không thể sẵn sàng lúc này.',
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await interaction.deferUpdate();
+        const startedNextRound = state.phase === 'playing';
+        if (startedNextRound) {
+          session.dealerMemory.knownCurrentShell = null;
+          session.dealerMemory.knownPositions.clear();
+          this.voice.prefetchTts(state.guildId, res.ttsNarration, state.matchId, res.voiceCue);
+        }
+        const { payload, media } = this.buildPayloadWithMeta(state, startedNextRound);
+        await interaction.editReply(payload);
+
+        if (startedNextRound) {
+          this.triggerSyncedAudio(state, res);
+          await this.completeActionLifecycle(session, res, media.durationMs);
+        }
       } finally {
         session.busy = false;
       }
@@ -850,22 +981,36 @@ export class GameSessionManager {
     if (parsed.action === 'rematch') {
       session.busy = true;
       try {
+        this.voice.clearMatchVoices(state.matchId);
         const oldP0 = state.players[0];
         const oldP1 = state.players[1];
+        const p0Rank = this.getPlayerRankSnapshot(state.guildId, oldP0.id, oldP0.name);
+        const p1Rank =
+          state.mode === 'pvp' && oldP1 && !oldP1.isBot
+            ? this.getPlayerRankSnapshot(state.guildId, oldP1.id, oldP1.name)
+            : undefined;
+
         const nextState = createMatch({
           matchId: state.matchId,
           channelId: state.channelId,
           guildId: state.guildId,
           hostId: oldP0.id,
           hostName: oldP0.name,
+          hostRankTierId: p0Rank.rankTierId,
+          hostRankPoints: p0Rank.rankPoints,
           mode: state.mode,
           invitedOpponent:
             state.mode === 'pvp' && oldP1 && !oldP1.isBot
-              ? { id: oldP1.id, name: oldP1.name }
+              ? {
+                  id: oldP1.id,
+                  name: oldP1.name,
+                  rankTierId: p1Rank?.rankTierId,
+                  rankPoints: p1Rank?.rankPoints,
+                }
               : undefined,
           maxRounds: state.maxRounds === 1 ? 1 : 3,
           maxPlayers: state.maxPlayers,
-          betAmount: state.betAmount,
+          isRanked: state.isRanked,
           enablePenalty: state.enablePenalty,
         });
         nextState.messageId = state.messageId;
@@ -901,6 +1046,7 @@ export class GameSessionManager {
           state.phase = 'finished';
           state.winnerSeat = winSeat;
           state.loserSeat = seat;
+          state.pendingTransition = undefined;
           state.feed = pushFeed(
             state.feed,
             `[XIN THUA] ${quitter.name} giơ cờ trắng — ${state.players[winSeat].name} thắng áp đảo!`
@@ -914,12 +1060,14 @@ export class GameSessionManager {
           await interaction.deferUpdate();
           this.settleIfFinished(state);
           const tts = `${quitter.name} đã xin thua! ${state.players[winSeat].name} giành chiến thắng chung cuộc.`;
-          this.voice.prefetchTts(state.guildId, tts);
+          const voiceCue = { matchSentenceKey: `win:${winSeat}`, fallbackText: tts };
+          this.voice.prefetchTts(state.guildId, tts, state.matchId, voiceCue);
           await interaction.editReply(this.buildPayloadWithMeta(state, false).payload);
-          this.triggerSyncedAudio(state, { ttsNarration: tts });
+          this.triggerSyncedAudio(state, { ttsNarration: tts, voiceCue });
+          await this.voice.waitUntilQuiet(state.guildId, MAX_AUDIO_LOCK_WAIT_MS);
+          this.voice.clearMatchVoices(state.matchId);
         } else {
           await interaction.deferUpdate();
-          // Multi with >= 2 others still alive
           state.feed = pushFeed(
             state.feed,
             `[BỎ CUỘC] ${quitter.name} rút lui! Còn ${alive.length} người tiếp tục chiến đấu.`
@@ -986,14 +1134,15 @@ export class GameSessionManager {
 
         await interaction.deferUpdate();
         this.settleIfFinished(state);
-        this.voice.prefetchTts(state.guildId, res.ttsNarration);
+        this.voice.prefetchTts(state.guildId, res.ttsNarration, state.matchId, res.voiceCue);
 
         // Lock controls while the play-once shot GIF + gunshot SFX + TTS play!
+        // Note: Lethal shots stay in `phase === 'playing'` with `pendingTransition` so the shot GIF ALWAYS plays!
         const shouldLock = state.phase === 'playing';
         const { payload, media } = this.buildPayloadWithMeta(state, shouldLock);
         await interaction.editReply(payload);
 
-        // Fire synced SFX right on muzzle flash frame (~600ms) + randomized TTS!
+        // Fire synced SFX right on muzzle flash frame (~600ms) + zero-lag voice!
         this.triggerSyncedAudio(state, res);
 
         if (shouldLock) {
@@ -1055,7 +1204,7 @@ export class GameSessionManager {
 
         await interaction.deferUpdate();
         this.settleIfFinished(state);
-        this.voice.prefetchTts(state.guildId, res.ttsNarration);
+        this.voice.prefetchTts(state.guildId, res.ttsNarration, state.matchId, res.voiceCue);
 
         const shouldLock = state.phase === 'playing';
         const { payload, media } = this.buildPayloadWithMeta(state, shouldLock);
@@ -1121,6 +1270,14 @@ export class GameSessionManager {
         });
         return;
       }
+      if (state.phase !== 'lobby') {
+        this.voice.warmMatchVoices(
+          state.matchId,
+          state.guildId,
+          state.players,
+          state.mode === 'multi'
+        );
+      }
       await interaction.editReply({
         components: buildBoardComponents(state, {
           lockControls: false,
@@ -1128,9 +1285,13 @@ export class GameSessionManager {
         }),
       });
       this.voice.scheduleSyncedAudio(state.guildId, {
+        matchId: state.matchId,
         sfx: 'reload',
         delayMs: 120,
-        tts: 'Đã bật tiếng súng đồng bộ và thuyết minh tiếng Việt!',
+        voiceCue: {
+          clipId: 'match_start_1',
+          fallbackText: 'Đã bật tiếng súng đồng bộ và thuyết minh tiếng Việt!',
+        },
       });
     } finally {
       session.busy = false;
@@ -1213,7 +1374,7 @@ export class GameSessionManager {
       }
 
       this.settleIfFinished(state);
-      this.voice.prefetchTts(state.guildId, res.ttsNarration);
+      this.voice.prefetchTts(state.guildId, res.ttsNarration, state.matchId, res.voiceCue);
 
       const stillLocked = state.phase === 'playing';
       const { payload, media } = this.buildPayloadWithMeta(state, stillLocked);
@@ -1226,19 +1387,63 @@ export class GameSessionManager {
 
       this.triggerSyncedAudio(state, res);
 
-      // Wait for Dealer's GIF + Voice to finish completely!
+      // Wait for Dealer's GIF (including lethal shot!) + Voice to finish completely!
       await this.waitForGifAndVoice(state, media.durationMs);
 
-      // Play Reload / Next-Round cutscene if Dealer's action emptied rack or ended round!
+      // Play queued transition (`finish_match`, `round_break`, or `reload_rack`)!
       if (res.hasPendingTransition && state.pendingTransition) {
+        const kind = state.pendingTransition.kind;
         const transRes = applyPendingTransition(state);
         if (transRes.ok) {
-          this.voice.prefetchTts(state.guildId, transRes.ttsNarration);
+          if (kind === 'finish_match') {
+            this.settleIfFinished(state);
+            this.voice.prefetchTts(
+              state.guildId,
+              transRes.ttsNarration,
+              state.matchId,
+              transRes.voiceCue
+            );
+            const finRender = this.buildPayloadWithMeta(state, false);
+            try {
+              await boardMessage.edit(finRender.payload);
+            } catch (err) {
+              console.error('[board-edit] Failed rendering dealer victory:', err);
+            }
+            this.triggerSyncedAudio(state, transRes);
+            await this.voice.waitUntilQuiet(state.guildId, MAX_AUDIO_LOCK_WAIT_MS);
+            this.voice.clearMatchVoices(state.matchId);
+            return;
+          }
+
+          if (kind === 'round_break') {
+            this.voice.prefetchTts(
+              state.guildId,
+              transRes.ttsNarration,
+              state.matchId,
+              transRes.voiceCue
+            );
+            const brkRender = this.buildPayloadWithMeta(state, false);
+            try {
+              await boardMessage.edit(brkRender.payload);
+            } catch (err) {
+              console.error('[board-edit] Failed rendering dealer round break:', err);
+            }
+            this.triggerSyncedAudio(state, transRes);
+            return;
+          }
+
+          // reload_rack
+          this.voice.prefetchTts(
+            state.guildId,
+            transRes.ttsNarration,
+            state.matchId,
+            transRes.voiceCue
+          );
           const transRender = this.buildPayloadWithMeta(state, true);
           try {
             await boardMessage.edit(transRender.payload);
           } catch (err) {
-            console.error('[board-edit] Failed rendering dealer transition:', err);
+            console.error('[board-edit] Failed rendering dealer reload:', err);
             break;
           }
           this.triggerSyncedAudio(state, transRes);
@@ -1296,22 +1501,36 @@ export class GameSessionManager {
         `${pxText(ITEM_PIXEL_EMOJI[item.id], '•')} **${item.name}** — ${item.description}`
     );
 
+    const rankLines = RANK_TIERS.map((tier) => {
+      const next = getRankTierById(tier.id + 1);
+      const range =
+        tier.id === RANK_TIERS.length
+          ? `${tier.minPoints}+ RP`
+          : `${tier.minPoints}–${next.minPoints - 1} RP`;
+      return `${pxText(rankPixelEmoji(tier.id), `[R${tier.id}]`)} **${tier.name}** (${range})`;
+    }).join('  ·  ');
+
     return new EmbedBuilder()
       .setColor(0x39ff14)
       .setTitle('LUẬT CHƠI CÒ QUAY SHOTGUN')
       .setDescription(
         [
-          'Đấu trí sinh tồn trên **1 bàn chơi trực tiếp duy nhất** — Hỗ trợ **Solo**, **1v1 PvP**, **Multiplayer 2–4 người**, **Đấu 1 Hiệp / 3 Hiệp**, **Cược Điểm & Bảng Xếp Hạng**!',
+          'Đấu trí sinh tồn trên **1 bàn chơi phóng to duy nhất** — Hỗ trợ **Solo**, **1v1 PvP**, **Multiplayer 2–4 người**, **Đấu 1 Hiệp / 3 Hiệp** & **Hệ Thống Rank 8 Bậc Pixel Art**!',
           '',
           `${pxText('px_alert', '[MẸO GIF]')} **Để GIF tự chạy mượt không cần rê chuột:** Vào **Cài đặt Discord → Trợ năng (Accessibility) → Bật "Tự động phát ảnh GIF khi mở Discord"**.`,
           '',
-          '**1. Chế độ chơi & Lệnh nhanh:**',
-          `${pxText('px_join', '[CHƠI]')} \`/coquay solo\`, \`/coquay pvp\`, \`/coquay multi\` (hỗ trợ \`so_hiep: 1 hoặc 3\`, \`cuoc: số điểm\`).`,
-          `${pxText('px_crown', '[BXH]')} \`/coquay bxh\` xem Top cao thủ · \`/coquay diemdanh\` nhận +500 điểm mỗi ngày.`,
-          `${pxText('px_shell_live', '[ĐỎ]')} **Đạn Đỏ & Đạn Xanh:** Mọi phát bắn đều **đổi lượt** (chỉ **Còng Tay** mới khóa lượt đối thủ).`,
-          `${pxText('px_voice', '[VOICE]')} **Voice SFX + Thuyết Minh:** Vào kênh Voice để nghe tiếng súng đồng bộ GIF và bình luận tiếng Việt!`,
+          '**1. Chế độ chơi & Hệ thống Rank (±2 RP cố định):**',
+          `${pxText('px_join', '[CHƠI]')} \`/coquay solo\`, \`/coquay pvp\`, \`/coquay multi\` (chọn \`rank: True/False\`, \`so_hiep: 1 hoặc 3\`).`,
+          `${pxText('px_crown', '[RANK]')} Mỗi trận Rank cố định **±${RANK_STAKE_POINTS} RP** mỗi người (Solo/PvP: thắng +2, thua -2; Multi 3P: +4; Multi 4P: +6; sàn 0 RP).`,
+          `${pxText('px_rank_8', '[HẠNG]')} Xem huy hiệu & tiến độ bằng \`/coquay rank\`, xem Top Server bằng \`/coquay bxh\`.`,
+          `-# 8 Bậc Hạng: ${rankLines}`,
           '',
-          '**2. Kho 10 vật phẩm:**',
+          '**2. Nhịp trận đấu & Voice 0ms:**',
+          `${pxText('px_shell_live', '[ĐỎ]')} **Đạn Đỏ & Đạn Xanh:** Mọi phát bắn đều **đổi lượt** (chỉ **Còng Tay** mới khóa lượt đối thủ).`,
+          `${pxText('px_reload', '[HIỆP]')} **Nghỉ Giữa Hiệp:** Hết hiệp sẽ tạm nghỉ để mọi người bấm **Sẵn Sàng Hiệp Tiếp** rồi mới xáo băng đạn mới!`,
+          `${pxText('px_voice', '[VOICE]')} **Voice SFX + Bình Luận 0ms:** Vào kênh Voice để nghe tiếng súng khớp GIF và giọng Việt tự nhiên không delay!`,
+          '',
+          '**3. Kho 10 vật phẩm:**',
           ...catalogLines,
         ].join('\n')
       );
