@@ -65,7 +65,7 @@ multiState.players[2].hp = 0;
 multiState.players[1].cuffed = true;
 multiState.currentTurn = 0;
 multiState.lastVisual = { kind: 'idle', actorSeat: 0, seq: 8 };
-multiState.feed = ['[BỊ LOẠI] Hải Đăng gục ngã! Còn 3 người tranh +6 RP.'];
+multiState.feed = ['[BỊ LOẠI] Hải Đăng đã rời bàn. Còn 3 người tranh +6 điểm.'];
 const multiCombat = renderGameBoard(multiState);
 fs.writeFileSync(path.join(OUT_DIR, 'inspect_multi_4p.png'), multiCombat.buffer);
 

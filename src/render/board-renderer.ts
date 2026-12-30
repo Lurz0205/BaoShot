@@ -55,6 +55,8 @@ export interface RenderedBoardMedia {
   fps: number;
   /** Total playback duration of one cycle in ms (used to lock controls until animation finishes) */
   durationMs: number;
+  /** Exact frame-accurate timestamp (ms from frame 0) where primary SFX hits (muzzle flash, shell eject, shotgun rack) */
+  sfxSyncOffsetMs?: number;
 }
 
 function sumFrameDuration(frames: GifFrameInput[]): number {
@@ -221,7 +223,7 @@ function drawFighterHud2P(
 
   const statusY = panelY + 104;
   if (player.wiresCut && player.hp > 0) {
-    surface.text('CẮT DÂY!', panelX + panelW / 2, statusY, COL_DANGER_RED, { align: 'center' });
+    surface.text('KHÓA MÁU!', panelX + panelW / 2, statusY, COL_DANGER_RED, { align: 'center' });
   } else if (player.cuffed) {
     surface.text('BỊ CÒNG', panelX + panelW / 2, statusY, COL_AMBER, { align: 'center' });
   } else if (player.jammed) {
@@ -231,7 +233,7 @@ function drawFighterHud2P(
       align: 'center',
     });
   } else {
-    surface.text('TÚI ĐỒ', panelX + panelW / 2, statusY, COL_MUTED, { align: 'center' });
+    surface.text('ĐỒ TRÊN BÀN', panelX + panelW / 2, statusY, COL_MUTED, { align: 'center' });
   }
 
   // 3x2 Tabletop Item Grid
@@ -394,21 +396,21 @@ function drawTopHeader(surface: PixelSurface, state: GameState, suddenDeath: boo
 
   const roundLabel =
     state.maxRounds === 1
-      ? 'ĐẤU 1 HIỆP'
+      ? 'TRẬN 1 HIỆP'
       : suddenDeath
-        ? `H${state.round}/${state.maxRounds} SINH TỬ!`
+        ? `H${state.round}/${state.maxRounds} KHÓA MÁU`
         : `HIỆP ${state.round}/${state.maxRounds}`;
   surface.text(roundLabel, 6, 6, suddenDeath ? COL_DANGER_RED : COL_AMBER);
 
   const rem = getRemainingCounts(state);
-  // Hardcore rule: NEVER spoil Red/Blue counts on the HUD — players must count shells visually!
-  const rackText = `BUỒNG ĐẠN: CÒN ${rem.total} VIÊN`;
+  // Keep Red/Blue counts hidden on HUD so players count shells visually during reload
+  const rackText = `BĂNG ĐẠN: CÒN ${rem.total} VIÊN`;
   surface.text(rackText, 160, 6, COL_WHITE, { align: 'center' });
 
   const rightTag = state.isRanked
-    ? `RANK +-${state.rankStake}RP`
+    ? `HẠNG +-${state.rankStake}Đ`
     : state.mode === 'multi'
-      ? `${state.players.length}P THƯỜNG`
+      ? `${state.players.length} NGƯỜI`
       : 'ĐẤU THƯỜNG';
   surface.text(
     rightTag,
@@ -425,7 +427,7 @@ function shortTickerName(name: string, maxPx = 72): string {
 
 /**
  * Concise, guaranteed-fit status ticker for the GIF bottom bar.
- * Displays ONLY essential game-state info (turn, item used, reload, x2 warning) — never verbose banter!
+ * Displays ONLY essential game-state info (turn, item used, reload, x2 warning).
  */
 function buildConciseBoardStatus(state: GameState): string {
   const active = state.players[state.currentTurn] ?? state.players[0];
@@ -435,28 +437,28 @@ function buildConciseBoardStatus(state: GameState): string {
   if (vis.kind === 'adrenaline_steal' && vis.stolenItem) {
     const actor = state.players[vis.actorSeat];
     const item = ITEM_CATALOG[vis.stolenItem];
-    return `ADRENALINE: ${shortTickerName(actor?.name ?? '', 66)} CƯỚP ${item.shortName}!`;
+    return `ADRENALINE: ${shortTickerName(actor?.name ?? '', 66)} LẤY ${item.shortName}`;
   }
   if (vis.kind === 'item_use' && vis.itemUsed) {
     const actor = state.players[vis.actorSeat];
     const item = ITEM_CATALOG[vis.itemUsed];
-    return `${shortTickerName(actor?.name ?? '', 78)} DÙNG: ${item.name}`;
+    return `${shortTickerName(actor?.name ?? '', 78)} DÙNG ${item.name}`;
   }
   if (vis.kind === 'fire_live') {
     const victim = state.players[vis.targetSeat ?? 1];
     const dmg = vis.damageDealt ?? 1;
-    return `ĐẠN ĐỎ! ${shortTickerName(victim?.name ?? '', 78)} MẤT -${dmg} TIM${vis.sawed ? ' (X2!)' : ''}`;
+    return `ĐẠN ĐỎ: ${shortTickerName(victim?.name ?? '', 78)} MẤT ${dmg} TIM${vis.sawed ? ' (X2)' : ''}`;
   }
   if (vis.kind === 'fire_blank') {
     if (vis.actorSeat === vis.targetSeat) {
-      return `ĐẠN XANH! ${activeName} TỰ BẮN - GIỮ LƯỢT!`;
+      return `ĐẠN XANH: ${activeName} TỰ BẮN - GIỮ LƯỢT`;
     }
-    return `ĐẠN XANH (GIẢ) - ĐỔI LƯỢT: ${activeName}`;
+    return `ĐẠN XANH - ĐỔI LƯỢT SANG ${activeName}`;
   }
   if (state.barrelSawed) {
-    return `NÒNG CƯA X2! LƯỢT: ${activeName} - CHỌN BẮN!`;
+    return `NÒNG ĐÃ CƯA X2 - LƯỢT ${activeName}`;
   }
-  return `LƯỢT: ${activeName} - CHỌN BẮN HOẶC DÙNG ĐỒ`;
+  return `LƯỢT ${activeName} - CHỌN BẮN HOẶC DÙNG ĐỒ`;
 }
 
 function drawBottomTicker(surface: PixelSurface, text: string, accent: RGBA = COL_CRT_GREEN): void {
@@ -613,9 +615,9 @@ function renderLobbyGif(sprites: SpriteLibrary, state: GameState): RenderedBoard
     surface.fillRect(0, 0, NATIVE_W, 22, [7, 10, 14, 238]);
     surface.fillRect(0, 22, NATIVE_W, 1, pulse ? COL_CRT_GREEN : COL_AMBER);
     const titleLeft = state.isRanked
-      ? `CÒ QUAY - ĐẤU RANK (+-${state.rankStake} RP)`
+      ? `CÒ QUAY - XẾP HẠNG (+-${state.rankStake} ĐIỂM)`
       : state.maxRounds === 1
-        ? 'CÒ QUAY - ĐẤU 1 HIỆP'
+        ? 'CÒ QUAY - TRẬN 1 HIỆP'
         : 'CÒ QUAY SHOTGUN';
     surface.text(titleLeft, 8, 7, state.isRanked ? COL_AMBER : COL_CRT_GREEN);
     surface.text(
@@ -653,7 +655,7 @@ function renderLobbyGif(sprites: SpriteLibrary, state: GameState): RenderedBoard
         if (p.id && sprites[tier.spriteKey]) {
           surface.blitScaled(sprites[tier.spriteKey], pos.x + 51, pos.y + 6, 12, 12);
           surface.text(
-            `${tier.shortName} ${p.rankPoints}RP`,
+            `${tier.shortName} ${p.rankPoints}Đ`,
             pos.x + 66,
             pos.y + 9,
             tierCol
@@ -710,7 +712,7 @@ function renderLobbyGif(sprites: SpriteLibrary, state: GameState): RenderedBoard
         border: p1.ready ? COL_CRT_GREEN : pulse ? COL_AMBER : COL_BORDER_STEEL,
         accent: p1.id ? tierColorRgba(t1) : undefined,
       });
-      surface.text(p1.isBot ? 'CHỦ SÒNG AI' : 'NGƯỜI CHƠI 2', 264, 36, COL_MUTED, {
+      surface.text(p1.isBot ? 'CHỦ SÒNG' : 'NGƯỜI CHƠI 2', 264, 36, COL_MUTED, {
         align: 'center',
       });
       if (p1.id && sprites[t1.spriteKey]) {
@@ -757,7 +759,7 @@ function renderLobbyGif(sprites: SpriteLibrary, state: GameState): RenderedBoard
       });
 
       const subTag = state.isRanked
-        ? `CƯỢC RANK: +-${state.rankStake} RP`
+        ? `XẾP HẠNG: +-${state.rankStake} ĐIỂM`
         : `${state.maxRounds} HIỆP - THƯỜNG`;
       surface.text(subTag, 160, 152, state.isRanked ? COL_AMBER : COL_MUTED, {
         align: 'center',
@@ -767,8 +769,8 @@ function renderLobbyGif(sprites: SpriteLibrary, state: GameState): RenderedBoard
     drawBottomTicker(
       surface,
       isMulti
-        ? 'BẤM [SẴN SÀNG] - ĐỦ 2+ NGƯỜI LÀ KHAI HỎA!'
-        : 'BẤM [NHẬP TÊN & SẴN SÀNG] - ĐỦ 2/2 TỰ KHAI HỎA!',
+        ? 'BẤM [NHẬP TÊN & SẴN SÀNG] - ĐỦ 2 NGƯỜI LÀ CHƠI ĐƯỢC'
+        : 'BẤM [NHẬP TÊN & SẴN SÀNG] - ĐỦ 2/2 SẼ TỰ BẮT ĐẦU',
       pulse ? COL_CRT_GREEN : COL_AMBER
     );
     surface.applyCrtScanlines(28);
@@ -810,30 +812,40 @@ function appendItemDealFrames(
   const dealBase = buildBaseCombatFrame(sprites, state, {
     hideGun: true,
     hideAmmoStrip: true,
-    tickerText: 'PHÁT ĐỒ TIẾP TẾ - MỌI NGƯỜI XEM ĐỒ MỚI!',
+    tickerText: 'PHÁT ĐỒ MỚI - MỌI NGƯỜI XEM ĐỒ TRÊN BÀN',
     tickerAccent: COL_CRT_GREEN,
   });
   dealBase.fillRect(0, 20, NATIVE_W, 158, [4, 6, 10, 148]);
 
-  const totalFrames = 44; // 44 * 50ms = 2.20s @ 20 FPS
+  // 92 frames @ 50ms = 4.60s total:
+  // - 0..11 (0.60s): Crate opens + scanner sweep (buffer for slower connections)
+  // - 12..39 (1.40s): Staggered item drop-in so every player watches each item land
+  // - 40..83 (2.20s): Steady reading hold with stepped progress bar (losslessly coalesced!)
+  // - 84..91 (0.40s): Transition cue right before Shell Tray opens
+  const totalFrames = 92;
+  const holdStartF = 40;
+  const cueStartF = 84;
   for (let f = 0; f < totalFrames; f++) {
-    const pulse = f % 8 < 4;
+    const isReadingHold = f >= holdStartF && f < cueStartF;
+    // During the reading hold, quantize animations to every 4 frames (200ms) so 75% of hold frames
+    // coalesce losslessly into zero extra GIF bytes while keeping the progress bar smooth!
+    const pulse = isReadingHold ? true : f % 8 < 4;
     const s = dealBase.clone();
 
     s.drawPanel(crateX, crateY, crateW, crateH, {
       bg: [9, 13, 19, 248],
-      border: pulse ? COL_CRT_GREEN : COL_AMBER,
+      border: isReadingHold ? COL_CRT_GREEN : pulse ? COL_CRT_GREEN : COL_AMBER,
       accent: COL_AMBER,
     });
 
-    s.text('PHÁT VẬT PHẨM TIẾP TẾ', 160, crateY + 7, COL_AMBER, { align: 'center' });
-    s.fillRect(crateX + 12, crateY + 19, crateW - 24, 1, [48, 60, 74, 255]);
+    s.text('PHÁT ĐỒ CHO CÁC NGƯỜI CHƠI', 160, crateY + 6, COL_AMBER, { align: 'center' });
+    s.fillRect(crateX + 12, crateY + 18, crateW - 24, 1, [48, 60, 74, 255]);
 
     if (!isMulti) {
       // 2-Player large side-by-side supply cards
       const colW = 128;
-      const colH = 104;
-      const colY = crateY + 24;
+      const colH = 98;
+      const colY = crateY + 22;
       const colXs = [crateX + 10, crateX + 146];
 
       for (let pIdx = 0; pIdx < Math.min(2, state.players.length); pIdx++) {
@@ -849,50 +861,50 @@ function appendItemDealFrames(
           accent: accentCol,
         });
 
-        s.text(truncatePixelText(player.name, colW - 10, 1), cx + colW / 2, colY + 6, accentCol, {
+        s.text(truncatePixelText(player.name, colW - 10, 1), cx + colW / 2, colY + 5, accentCol, {
           align: 'center',
         });
-        s.fillRect(cx + 8, colY + 17, colW - 16, 1, [38, 48, 60, 255]);
+        s.fillRect(cx + 8, colY + 16, colW - 16, 1, [38, 48, 60, 255]);
 
         if (items.length === 0) {
-          s.text('TÚI ĐÃ ĐẦY!', cx + colW / 2, colY + 52, COL_MUTED, { align: 'center' });
+          s.text('TÚI ĐÃ ĐẦY!', cx + colW / 2, colY + 48, COL_MUTED, { align: 'center' });
         } else {
-          const rowStep = Math.min(27, Math.floor(80 / items.length));
-          const startY = colY + 22 + Math.floor((80 - items.length * rowStep) / 2);
+          const rowStep = Math.min(25, Math.floor(76 / items.length));
+          const startY = colY + 20 + Math.floor((76 - items.length * rowStep) / 2);
 
           for (let i = 0; i < items.length; i++) {
-            const appearF = 6 + i * 6 + pIdx * 3;
+            const appearF = 12 + i * 6 + pIdx * 3;
             if (f < appearF) continue;
 
             const dropT = Math.min(1, (f - appearF + 1) / 4);
             const dropY = Math.round((1 - dropT) * -14);
-            const isFresh = f >= appearF && f <= appearF + 4;
+            const isFresh = f >= appearF && f <= appearF + 5;
             const meta = ITEM_CATALOG[items[i]];
             const spr = sprites[meta.spriteKey];
             const ry = startY + i * rowStep + dropY;
 
-            s.fillRect(cx + 6, ry, colW - 12, 22, isFresh ? [26, 52, 36, 245] : [18, 24, 34, 235]);
-            s.strokeRect(cx + 6, ry, colW - 12, 22, isFresh ? COL_CRT_GREEN : [52, 64, 80, 255], 1);
+            s.fillRect(cx + 6, ry, colW - 12, 21, isFresh ? [26, 52, 36, 245] : [18, 24, 34, 235]);
+            s.strokeRect(cx + 6, ry, colW - 12, 21, isFresh ? COL_CRT_GREEN : [52, 64, 80, 255], 1);
 
             if (spr) {
-              const sc = Math.min(18 / spr.width, 18 / spr.height, 1);
+              const sc = Math.min(17 / spr.width, 17 / spr.height, 1);
               const iw = Math.max(10, Math.round(spr.width * sc));
               const ih = Math.max(10, Math.round(spr.height * sc));
-              s.blitScaled(spr, cx + 10 + Math.floor((18 - iw) / 2), ry + Math.floor((22 - ih) / 2), iw, ih);
+              s.blitScaled(spr, cx + 10 + Math.floor((17 - iw) / 2), ry + Math.floor((21 - ih) / 2), iw, ih);
             }
-            s.text(truncatePixelText(meta.name, colW - 40, 1), cx + 32, ry + 7, COL_WHITE);
+            s.text(truncatePixelText(meta.name, colW - 40, 1), cx + 31, ry + 6, COL_WHITE);
           }
         }
       }
     } else {
       // 3-4 Player 2x2 supply grid
       const cardW = 132;
-      const cardH = 50;
+      const cardH = 47;
       const positions = [
-        { x: crateX + 8, y: crateY + 23 },
-        { x: crateX + 144, y: crateY + 23 },
-        { x: crateX + 8, y: crateY + 77 },
-        { x: crateX + 144, y: crateY + 77 },
+        { x: crateX + 8, y: crateY + 21 },
+        { x: crateX + 144, y: crateY + 21 },
+        { x: crateX + 8, y: crateY + 72 },
+        { x: crateX + 144, y: crateY + 72 },
       ];
 
       for (let pIdx = 0; pIdx < Math.min(4, state.players.length); pIdx++) {
@@ -908,27 +920,26 @@ function appendItemDealFrames(
         s.text(
           truncatePixelText(player.name, cardW - 10, 1),
           pos.x + cardW / 2,
-          pos.y + 4,
+          pos.y + 3,
           player.hp > 0 ? COL_CRT_GREEN : COL_MUTED,
           { align: 'center' }
         );
 
         if (items.length === 0) {
-          s.text(player.hp <= 0 ? 'BỊ LOẠI' : 'TÚI ĐẦY', pos.x + cardW / 2, pos.y + 24, COL_MUTED, {
+          s.text(player.hp <= 0 ? 'BỊ LOẠI' : 'TÚI ĐẦY', pos.x + cardW / 2, pos.y + 22, COL_MUTED, {
             align: 'center',
           });
         } else if (items.length <= 2) {
-          // Spacious full-width rows (120px wide) -> crisp icon + FULL item name (zero truncation!)
-          const rowH = 15;
+          const rowH = 14;
           const rowGap = 2;
           const blockH = items.length * rowH + (items.length - 1) * rowGap;
-          const startY = pos.y + 14 + Math.floor((33 - blockH) / 2);
+          const startY = pos.y + 13 + Math.floor((31 - blockH) / 2);
           for (let i = 0; i < items.length; i++) {
-            const appearF = 6 + pIdx * 3 + i * 5;
+            const appearF = 12 + pIdx * 3 + i * 5;
             if (f < appearF) continue;
             const dropT = Math.min(1, (f - appearF + 1) / 3);
             const dropY = Math.round((1 - dropT) * -8);
-            const isFresh = f >= appearF && f <= appearF + 3;
+            const isFresh = f >= appearF && f <= appearF + 4;
             const meta = ITEM_CATALOG[items[i]];
             const spr = sprites[meta.spriteKey];
             const rx = pos.x + 6;
@@ -938,40 +949,39 @@ function appendItemDealFrames(
             s.fillRect(rx, ry, rw, rowH, isFresh ? [26, 54, 36, 245] : [18, 24, 34, 235]);
             s.strokeRect(rx, ry, rw, rowH, isFresh ? COL_CRT_GREEN : [52, 64, 80, 255], 1);
             if (spr) {
-              const sc = Math.min(13 / spr.width, 13 / spr.height, 1);
+              const sc = Math.min(12 / spr.width, 12 / spr.height, 1);
               const iw = Math.max(8, Math.round(spr.width * sc));
               const ih = Math.max(8, Math.round(spr.height * sc));
               s.blitScaled(
                 spr,
-                rx + 3 + Math.floor((13 - iw) / 2),
+                rx + 3 + Math.floor((12 - iw) / 2),
                 ry + Math.floor((rowH - ih) / 2),
                 iw,
                 ih
               );
             }
-            s.text(truncatePixelText(meta.name, rw - 22, 1), rx + 19, ry + 4, COL_WHITE, {
+            s.text(truncatePixelText(meta.name, rw - 21, 1), rx + 18, ry + 3, COL_WHITE, {
               shadow: false,
             });
           }
         } else {
-          // 3+ items in 4P Multi: crisp 2x2 icon badges inside the quadrant
           const cols = 2;
           const cellW = 58;
-          const cellH = 15;
+          const cellH = 14;
           for (let i = 0; i < Math.min(4, items.length); i++) {
-            const appearF = 6 + pIdx * 2 + i * 4;
+            const appearF = 12 + pIdx * 2 + i * 4;
             if (f < appearF) continue;
-            const isFresh = f >= appearF && f <= appearF + 3;
+            const isFresh = f >= appearF && f <= appearF + 4;
             const meta = ITEM_CATALOG[items[i]];
             const spr = sprites[meta.spriteKey];
             const rx = pos.x + 6 + (i % cols) * (cellW + 4);
-            const ry = pos.y + 15 + Math.floor(i / cols) * (cellH + 2);
+            const ry = pos.y + 14 + Math.floor(i / cols) * (cellH + 2);
             s.fillRect(rx, ry, cellW, cellH, isFresh ? [26, 54, 36, 245] : [18, 24, 34, 235]);
             s.strokeRect(rx, ry, cellW, cellH, isFresh ? COL_CRT_GREEN : [52, 64, 80, 255], 1);
             if (spr) {
-              s.blitScaled(spr, rx + 2, ry + 2, 11, 11);
+              s.blitScaled(spr, rx + 2, ry + 1, 11, 11);
             }
-            s.text(truncatePixelText(meta.shortName, cellW - 16, 1), rx + 15, ry + 4, COL_WHITE, {
+            s.text(truncatePixelText(meta.shortName, cellW - 16, 1), rx + 15, ry + 3, COL_WHITE, {
               shadow: false,
             });
           }
@@ -979,37 +989,63 @@ function appendItemDealFrames(
       }
     }
 
+    // Bottom reading progress bar + clear footer status
+    const barW = crateW - 44;
+    const barX = crateX + 22;
+    const barY = crateY + crateH - 22;
+    s.fillRect(barX, barY, barW, 5, [18, 24, 34, 255]);
+    s.strokeRect(barX, barY, barW, 5, COL_BORDER_STEEL, 1);
+    if (f < holdStartF) {
+      const p = f / Math.max(1, holdStartF - 1);
+      s.fillRect(barX + 1, barY + 1, Math.round((barW - 2) * p), 3, COL_CRT_GREEN);
+    } else if (f < cueStartF) {
+      // Quantized in 4-frame steps for lossless coalescing during reading hold
+      const qStep = Math.floor((f - holdStartF) / 4) * 4;
+      const remP = 1 - qStep / Math.max(1, cueStartF - holdStartF);
+      s.fillRect(barX + 1, barY + 1, Math.max(0, Math.round((barW - 2) * remP)), 3, COL_AMBER);
+    }
+
     const footerMsg =
-      f < 26 ? 'ĐANG PHÁT ĐỒ CHO TỪNG NGƯỜI CHƠI...' : 'CHUẨN BỊ MỞ KHAY ĐẠN - TẬP TRUNG ĐẾM!';
-    s.text(footerMsg, 160, crateY + crateH - 13, f >= 26 && pulse ? COL_AMBER : COL_WHITE, {
-      align: 'center',
-    });
+      f < holdStartF
+        ? 'ĐANG PHÁT ĐỒ CHO TỪNG NGƯỜI CHƠI...'
+        : f < cueStartF
+          ? 'XEM KỸ ĐỒ MỚI TRÊN BÀN TRƯỚC KHI NẠP ĐẠN'
+          : 'CHUẨN BỊ MỞ KHAY ĐẠN - NHỚ ĐẾM KỸ';
+    s.text(
+      footerMsg,
+      160,
+      crateY + crateH - 13,
+      f >= cueStartF && pulse ? COL_AMBER : isReadingHold ? COL_CRT_GREEN : COL_WHITE,
+      {
+        align: 'center',
+      }
+    );
 
     // Subtle scanner sweep on opening frames
-    if (f < 8) {
-      const scanY = crateY + 20 + Math.round((f / 7) * (crateH - 36));
+    if (f < 10) {
+      const scanY = crateY + 20 + Math.round((f / 9) * (crateH - 42));
       s.fillRect(crateX + 4, scanY, crateW - 8, 2, [72, 255, 118, 120]);
     }
 
-    s.applyCrtScanlines(26);
+    s.applyCrtScanlines(28);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
   }
 }
 
 /**
  * Hardcore 20 FPS Multi-Stage Item Deal + Shell Reload & Shuffle builder!
- * - Stage 0 (2.20s): Public Item Dealing Showcase (every player watches items dealt!)
+ * - Stage 0 (4.60s): Public Item Dealing Showcase with generous steady reading hold!
  * - Stage 1 (3.80s): Slow warm-up + one-by-one Red/Blue shell drop + generous counting hold (ZERO numbers!)
  * - Stage 2 (1.70s): Extended orbital shuffle + neon laser flipping shells to '?' (ZERO numbers!)
  * - Stage 3 (1.00s): Heavy pump-action shotgun rack & ready settle!
- * Total duration: 6.50s – 8.70s @ 20 FPS!
+ * Returns exact `rackStartMs` (frame-accurate timestamp for `reload.ogg` SFX sync).
  */
 function appendShellShuffleFrames(
   frames: GifFrameInput[],
   sprites: SpriteLibrary,
   state: GameState,
   headerTitle = 'NẠP BĂNG ĐẠN MỚI'
-): void {
+): number {
   // Stage 0: Show every newly dealt item clearly to ALL players!
   appendItemDealFrames(frames, sprites, state);
 
@@ -1031,7 +1067,7 @@ function appendShellShuffleFrames(
   const stage1Base = buildBaseCombatFrame(sprites, state, {
     hideGun: true,
     hideAmmoStrip: true,
-    tickerText: 'KHAY ĐẠN MỞ - TỰ ĐẾM SỐ ĐẠN ĐỎ & ĐẠN XANH!',
+    tickerText: 'KHAY ĐẠN MỞ - TỰ ĐẾM ĐẠN ĐỎ VÀ ĐẠN XANH',
     tickerAccent: COL_AMBER,
   });
   stage1Base.fillRect(0, 20, NATIVE_W, 158, [4, 6, 10, 140]);
@@ -1051,13 +1087,13 @@ function appendShellShuffleFrames(
     });
 
     s.text(headerTitle, 160, trayY + 8, COL_AMBER, { align: 'center' });
-    // Hardcore NO-SPOILER subtitle (ZERO counts written!)
+    // No-spoiler subtitle so players count visually
     const subLine =
       f < warmUpFrames
-        ? 'TẬP TRUNG MẮT - CHUẨN BỊ ĐẾM ĐẠN!'
+        ? 'CHUẨN BỊ NHÌN KHAY VÀ ĐẾM ĐẠN'
         : f < warmUpFrames + dropSpanFrames
-          ? 'ĐANG THẢ ĐẠN LÊN KHAY - ĐẾM KỸ!'
-          : 'GHI NHỚ ĐẠN ĐỎ (THẬT) & XANH (GIẢ)!';
+          ? 'ĐANG XẾP ĐẠN LÊN KHAY - ĐẾM KỸ NHÉ'
+          : 'GHI NHỚ SỐ ĐẠN ĐỎ VÀ ĐẠN XANH';
     s.text(subLine, 160, trayY + 22, f < warmUpFrames ? COL_CRT_GREEN : COL_WHITE, {
       align: 'center',
     });
@@ -1121,8 +1157,8 @@ function appendShellShuffleFrames(
       f < warmUpFrames
         ? 'CHUẨN BỊ ĐẾM...'
         : f < warmUpFrames + dropSpanFrames
-          ? 'ĐỎ = ĐẠN THẬT   |   XANH = ĐẠN GIẢ'
-          : 'SẮP XÁO KÍN - ĐẾM XONG CHƯA?!';
+          ? 'ĐỎ = MẤT TIM   |   XANH = KHÔNG NỔ'
+          : 'SẮP XÁO KÍN BĂNG ĐẠN...';
     s.text(hintText, 160, trayY + 106, pulse ? COL_AMBER : COL_WHITE, { align: 'center' });
 
     s.applyCrtScanlines(26);
@@ -1133,7 +1169,7 @@ function appendShellShuffleFrames(
   const stage2Base = buildBaseCombatFrame(sprites, state, {
     hideGun: true,
     hideAmmoStrip: true,
-    tickerText: 'ĐANG XÁO NGẪU NHIÊN TOÀN BỘ BUỒNG ĐẠN...',
+    tickerText: 'ĐANG XÁO NGẪU NHIÊN BĂNG ĐẠN...',
     tickerAccent: COL_CRT_GREEN,
   });
   stage2Base.fillRect(0, 20, NATIVE_W, 158, [4, 6, 10, 140]);
@@ -1143,7 +1179,7 @@ function appendShellShuffleFrames(
     accent: COL_CRT_GREEN,
   });
   stage2Base.text('ĐANG XÁO NGẪU NHIÊN...', 160, trayY + 8, COL_CRT_GREEN, { align: 'center' });
-  stage2Base.text('XÁO KÍN BUỒNG ĐẠN  ->  ???', 160, trayY + 22, COL_WHITE, {
+  stage2Base.text('XÁO KÍN BĂNG ĐẠN  ->  ???', 160, trayY + 22, COL_WHITE, {
     align: 'center',
   });
   stage2Base.fillRect(trayX + 12, trayY + 34, trayW - 24, 1, [48, 58, 74, 255]);
@@ -1188,17 +1224,18 @@ function appendShellShuffleFrames(
   }
 
   // Stage 3: Heavy pump-action shotgun kick + clean settled final frame (20 frames = 1.00s @ 20 FPS!)
+  const rackStartMs = sumFrameDuration(frames) + 2 * FRAME_MS_ACTION; // exact ms of kick start (k=2)
   const activeName = shortTickerName(state.players[state.currentTurn]?.name ?? '', 78);
   const kickOffsets = [0, -3, -7, -10, -8, -4, 2, 6, 8, 5, 2, -2, -1, 1, 0, 0, 0, 0, 0, 0];
   for (let k = 0; k < kickOffsets.length; k++) {
     const isFinal = k >= kickOffsets.length - 6;
     const s = buildBaseCombatFrame(sprites, state, {
       gunOffsetX: kickOffsets[k],
-      bannerText: isFinal ? undefined : 'KÉO NÒNG - LÊN ĐẠN!',
+      bannerText: isFinal ? undefined : 'NẠP ĐẠN VÀO SÚNG',
       bannerColor: COL_AMBER,
       tickerText: isFinal
-        ? `LƯỢT: ${activeName} - CHỌN BẮN HOẶC DÙNG ĐỒ`
-        : `ĐÃ XÁO XONG! LƯỢT MỞ BÁT: ${activeName}`,
+        ? `LƯỢT ${activeName} - CHỌN BẮN HOẶC DÙNG ĐỒ`
+        : `ĐÃ XÁO XONG - LƯỢT CỦA ${activeName}`,
       tickerAccent: COL_CRT_GREEN,
     });
     if (k >= 2 && k <= 10 && sprites.vfx_reload_clink) {
@@ -1210,14 +1247,16 @@ function appendShellShuffleFrames(
       delayMs: FRAME_MS_ACTION,
     });
   }
+
+  return rackStartMs;
 }
 
 /**
- * 20 FPS PLAY-ONCE ITEM DEAL + HARDCORE SHELL RELOAD & SHUFFLE GIF (6.5s–8.7s, repeat = -1)!
+ * 20 FPS PLAY-ONCE ITEM DEAL + HARDCORE SHELL RELOAD & SHUFFLE GIF (repeat = -1)!
  */
 function renderReloadGif(sprites: SpriteLibrary, state: GameState): RenderedBoardMedia {
   const frames: GifFrameInput[] = [];
-  appendShellShuffleFrames(frames, sprites, state, 'NẠP BĂNG ĐẠN MỚI');
+  const rackStartMs = appendShellShuffleFrames(frames, sprites, state, 'NẠP BĂNG ĐẠN MỚI');
 
   return {
     buffer: encodeAnimatedGif(frames, GIF_PLAY_ONCE, OUTPUT_SCALE),
@@ -1229,6 +1268,7 @@ function renderReloadGif(sprites: SpriteLibrary, state: GameState): RenderedBoar
     frameCount: frames.length,
     fps: Math.round(1000 / FRAME_MS_ACTION),
     durationMs: sumFrameDuration(frames),
+    sfxSyncOffsetMs: rackStartMs,
   };
 }
 
@@ -1246,7 +1286,7 @@ function renderRoundClearGif(sprites: SpriteLibrary, state: GameState): Rendered
     const s = buildBaseCombatFrame(sprites, state, {
       hideGun: true,
       hideAmmoStrip: true,
-      tickerText: `KẾT THÚC HIỆP ${prevRound}! CHUYỂN SANG HIỆP ${state.round}/${state.maxRounds}...`,
+      tickerText: `HẾT HIỆP ${prevRound} - CHUYỂN SANG HIỆP ${state.round}/${state.maxRounds}`,
       tickerAccent: COL_AMBER,
     });
 
@@ -1257,20 +1297,20 @@ function renderRoundClearGif(sprites: SpriteLibrary, state: GameState): Rendered
       accent: COL_AMBER,
     });
 
-    s.text(`HẾT HIỆP ${prevRound} - SANG HIỆP ${state.round}!`, 160, 58, COL_AMBER, {
+    s.text(`HẾT HIỆP ${prevRound} - SANG HIỆP ${state.round}`, 160, 58, COL_AMBER, {
       align: 'center',
     });
     s.text(
-      truncatePixelText(`${winnerName} ĂN HIỆP ${prevRound}!`, 216, 1),
+      truncatePixelText(`${winnerName} THẮNG HIỆP ${prevRound}`, 216, 1),
       160,
       78,
       COL_CRT_GREEN,
       { align: 'center' }
     );
-    s.text('HỒI FULL TIM + PHÁT ĐỒ MỚI!', 160, 99, COL_WHITE, {
+    s.text('HỒI ĐẦY TIM VÀ PHÁT ĐỒ MỚI', 160, 99, COL_WHITE, {
       align: 'center',
     });
-    s.text('CHUẨN BỊ MỞ HÒM ĐỒ & ĐẾM ĐẠN...', 160, 120, COL_CRT_CYAN, {
+    s.text('CHUẨN BỊ MỞ HÒM ĐỒ VÀ ĐẾM ĐẠN...', 160, 120, COL_CRT_CYAN, {
       align: 'center',
     });
 
@@ -1279,7 +1319,12 @@ function renderRoundClearGif(sprites: SpriteLibrary, state: GameState): Rendered
   }
 
   // Followed immediately by Public Item Deal + Hardcore Shell Reload & Shuffle!
-  appendShellShuffleFrames(frames, sprites, state, `HIỆP ${state.round} - NẠP ĐẠN MỚI`);
+  const rackStartMs = appendShellShuffleFrames(
+    frames,
+    sprites,
+    state,
+    `HIỆP ${state.round} - NẠP ĐẠN MỚI`
+  );
 
   return {
     buffer: encodeAnimatedGif(frames, GIF_PLAY_ONCE, OUTPUT_SCALE),
@@ -1291,6 +1336,7 @@ function renderRoundClearGif(sprites: SpriteLibrary, state: GameState): Rendered
     frameCount: frames.length,
     fps: Math.round(1000 / FRAME_MS_ACTION),
     durationMs: sumFrameDuration(frames),
+    sfxSyncOffsetMs: rackStartMs,
   };
 }
 
@@ -1309,7 +1355,7 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
   const pointLeft = anchor.isLeftSide;
   const dir = pointLeft ? -1 : 1;
   const dmg = vis.damageDealt ?? 1;
-  const dmgBanner = vis.sawed ? `ĐÙNG! -${dmg} TIM (X2!)` : `ĐÙNG! -${dmg} TIM`;
+  const dmgBanner = vis.sawed ? `TRÚNG ĐỎ! -${dmg} TIM (X2)` : `TRÚNG ĐỎ! -${dmg} TIM`;
 
   const aimGun = vis.sawed
     ? pointLeft
@@ -1332,7 +1378,7 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
     const glideProgress = Math.min(1, f / 18);
     const glide = Math.round(glideProgress * 10) * dir;
     const tremorY = f >= 24 ? (f % 2 === 0 ? -1 : 1) : f >= 16 && f % 4 === 0 ? 1 : 0;
-    const banner = f < 16 ? 'NHẮM MỤC TIÊU...' : f < 28 ? 'NÍU CÒ - NÍN THỞ...' : 'BÓP CÒ!';
+    const banner = f < 16 ? 'ĐANG NHẮM...' : f < 28 ? 'CHUẨN BỊ BẮN...' : 'BÓP CÒ!';
     const bannerColor = f < 24 ? COL_AMBER : COL_DANGER_RED;
     const s = buildBaseCombatFrame(sprites, state, {
       aimSeat: vis.actorSeat,
@@ -1357,28 +1403,30 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
       hurtSeat: targetSeat,
       gunSpriteKey: blastGun,
       gunOffsetX: 7 * dir,
-      bannerText: 'ĐÙNG!!!',
+      bannerText: 'ĐẠN ĐỎ!',
       bannerColor: COL_DANGER_RED,
       tickerAccent: COL_DANGER_RED,
     });
-    s.blitCentered(sprites.vfx_muzzle_1, muzzleX, 85, 1.1);
+    s.blitCentered(sprites.vfx_muzzle_1, muzzleX, 85, 1.15);
     s.fillRect(0, 0, NATIVE_W, NATIVE_H, [255, 245, 210, 95]);
-    s.applyCrtScanlines(24);
+    s.applyCrtScanlines(28);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
   }
 
-  // Phase 3: Frames 37..48 (12 frames = 600ms) — Peak Fireball + Decaying Camera Recoil Shake
+  // Phase 3: Frames 37..48 (12 frames = 600ms) — Snappy 250ms Camera Recoil + Peak Fireball
+  // Keeping camera shake & full-screen flash tight to frames 0..4 preserves maximum visual punch
+  // while cutting GIF size ~60% so fire_live downloads as fast & consistently as fire_blank!
   const shakes: Array<[number, number, number]> = [
-    [-7 * dir, -4, 72],
-    [6 * dir, 4, 62],
-    [-5 * dir, -3, 50],
-    [4 * dir, 3, 40],
-    [-4 * dir, -2, 32],
-    [3 * dir, 2, 24],
-    [-2 * dir, -1, 18],
-    [2 * dir, 1, 14],
-    [-1 * dir, -1, 10],
-    [1 * dir, 0, 6],
+    [-7 * dir, -4, 68],
+    [6 * dir, 4, 52],
+    [-4 * dir, -2, 34],
+    [3 * dir, 2, 0],
+    [-2 * dir, -1, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
+    [0, 0, 0],
     [0, 0, 0],
     [0, 0, 0],
   ];
@@ -1404,17 +1452,18 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
         0,
         NATIVE_W,
         NATIVE_H,
-        i < 2 ? [255, 225, 175, flashAlpha] : [255, 35, 55, flashAlpha]
+        i === 0 ? [255, 225, 175, flashAlpha] : [255, 35, 55, flashAlpha]
       );
     }
-    s = s.shifted(sx, sy);
-    s.applyCrtScanlines(24);
+    if (sx !== 0 || sy !== 0) {
+      s = s.shifted(sx, sy);
+    }
+    s.applyCrtScanlines(28);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
   }
 
   // Phase 4: Frames 49..78 (30 frames = 1500ms) — Slow-motion Red Shell Arc + Floating Damage + Smoke
   for (let i = 0; i < 30; i++) {
-    const t = i / 29;
     const s = buildBaseCombatFrame(sprites, state, {
       hurtSeat: i < 16 ? targetSeat : undefined,
       gunSpriteKey: coolGun,
@@ -1460,6 +1509,7 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
     frameCount: frames.length,
     fps: Math.round(1000 / FRAME_MS_ACTION),
     durationMs: sumFrameDuration(frames),
+    sfxSyncOffsetMs: 36 * FRAME_MS_ACTION,
   };
 }
 
@@ -1476,7 +1526,7 @@ function renderFireBlankGif(sprites: SpriteLibrary, state: GameState): RenderedB
   const anchor = getSeatAnchor(state, targetSeat);
   const pointLeft = anchor.isLeftSide;
   const dir = pointLeft ? -1 : 1;
-  const banner = keptTurn ? 'XANH - GIỮ LƯỢT!' : 'XANH - ĐỔI LƯỢT!';
+  const banner = keptTurn ? 'ĐẠN XANH - GIỮ LƯỢT' : 'ĐẠN XANH - ĐỔI LƯỢT';
   const outcomeColor = keptTurn ? COL_CRT_GREEN : COL_CRT_CYAN;
   const blankGun = pointLeft ? 'shotgun_fire_blank_left' : 'shotgun_fire_blank';
   const aimGun = pointLeft ? 'shotgun_idle_left' : 'shotgun_idle';
@@ -1491,7 +1541,7 @@ function renderFireBlankGif(sprites: SpriteLibrary, state: GameState): RenderedB
     const glideProgress = Math.min(1, f / 18);
     const glide = Math.round(glideProgress * 10) * dir;
     const tremorY = f >= 24 ? (f % 2 === 0 ? -1 : 1) : f >= 16 && f % 4 === 0 ? 1 : 0;
-    const aimBanner = f < 16 ? 'NHẮM MỤC TIÊU...' : f < 28 ? 'NÍU CÒ - NÍN THỞ...' : 'BÓP CÒ!';
+    const aimBanner = f < 16 ? 'ĐANG NHẮM...' : f < 28 ? 'CHUẨN BỊ BẮN...' : 'BÓP CÒ!';
     const aimColor = f < 24 ? COL_AMBER : COL_DANGER_RED;
     const s = buildBaseCombatFrame(sprites, state, {
       aimSeat: vis.actorSeat,
@@ -1510,13 +1560,13 @@ function renderFireBlankGif(sprites: SpriteLibrary, state: GameState): RenderedB
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
   }
 
-  // Phase 2: Frames 36..59 (24 frames = 1200ms) — Dry metallic click + cyan smoke puff + blue shell arc!
+  // Phase 2: Frames 36..59 (24 frames = 1200ms) — Blank shot + cyan smoke puff + blue shell arc!
   for (let i = 0; i < 24; i++) {
     const t = i / 23;
     const s = buildBaseCombatFrame(sprites, state, {
       gunSpriteKey: blankGun,
       gunOffsetX: Math.round((i < 3 ? 4 : Math.max(0, 6 - i * 0.5)) * dir),
-      bannerText: i < 8 ? 'CẠCH...!' : banner,
+      bannerText: i < 8 ? 'ĐẠN XANH!' : banner,
       bannerColor: i < 8 ? COL_CRT_CYAN : outcomeColor,
       tickerAccent: outcomeColor,
     });
@@ -1560,6 +1610,7 @@ function renderFireBlankGif(sprites: SpriteLibrary, state: GameState): RenderedB
     frameCount: frames.length,
     fps: Math.round(1000 / FRAME_MS_ACTION),
     durationMs: sumFrameDuration(frames),
+    sfxSyncOffsetMs: 36 * FRAME_MS_ACTION,
   };
 }
 
@@ -1653,13 +1704,13 @@ function renderItemUseGif(sprites: SpriteLibrary, state: GameState): RenderedBoa
     const label =
       vis.itemUsed === 'beer' && vis.ejectedShell
         ? vis.ejectedShell === 'live'
-          ? 'XẢ ĐẠN ĐỎ!'
-          : 'XẢ ĐẠN XANH!'
+          ? 'BỎ ĐẠN ĐỎ'
+          : 'BỎ ĐẠN XANH'
         : vis.itemUsed === 'expired_meds'
           ? (vis.healDelta ?? 0) < 0
-            ? 'NGỘ ĐỘC -1 TIM!'
-            : `HỒI +${vis.healDelta ?? 0} TIM!`
-          : item?.shortName ?? 'ĐÃ DÙNG!';
+            ? 'MẤT -1 TIM'
+            : `HỒI +${vis.healDelta ?? 0} TIM`
+          : item?.shortName ?? 'ĐÃ DÙNG';
     s.text(truncatePixelText(label, 76, 1), 160, 110, COL_WHITE, { align: 'center', shadow: false });
     s.applyCrtScanlines(28);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
@@ -1682,6 +1733,7 @@ function renderItemUseGif(sprites: SpriteLibrary, state: GameState): RenderedBoa
     frameCount: frames.length,
     fps: Math.round(1000 / FRAME_MS_ACTION),
     durationMs: sumFrameDuration(frames),
+    sfxSyncOffsetMs: 28 * FRAME_MS_ACTION,
   };
 }
 
@@ -1729,19 +1781,21 @@ function renderAdrenalineStealGif(sprites: SpriteLibrary, state: GameState): Ren
   // Stage 1 (0..25 = 1300ms): Syringe Injection Overdrive!
   const adrStage1Base = buildBaseCombatFrame(sprites, state, {
     hideGun: true,
-    bannerText: 'TIÊM ADRENALINE!',
+    bannerText: 'DÙNG ADRENALINE',
     bannerColor: COL_CRT_GREEN,
-    tickerText: `${shortTickerName(actor.name, 74)} TIÊM ADRENALINE - QUÁ TẢI!`,
+    tickerText: `${shortTickerName(actor.name, 74)} DÙNG ADRENALINE`,
     tickerAccent: COL_CRT_GREEN,
   });
+  // Bake constant dark-emerald overdrive tint into Stage 1 base so unchanged pixels compress cleanly!
+  adrStage1Base.fillRect(0, 20, NATIVE_W, 158, [10, 68, 34, 48]);
 
   for (let f = 0; f < 26; f++) {
     const t = f / 25;
-    const shakeX = f >= 12 ? (f % 2 === 0 ? -2 : 2) : 0;
-    const shakeY = f >= 12 ? (f % 2 === 0 ? 1 : -1) : 0;
+    // Snappy 4-frame injection jolt at peak plunge (frames 12..15) instead of 14 full-screen shifts!
+    const shakeX = f >= 12 && f <= 15 ? (f % 2 === 0 ? -2 : 2) : 0;
+    const shakeY = f >= 12 && f <= 15 ? (f % 2 === 0 ? 1 : -1) : 0;
     let s = adrStage1Base.clone();
 
-    s.fillRect(0, 20, NATIVE_W, 158, [12, 85, 42, Math.round(28 + Math.sin(t * Math.PI) * 60)]);
     if (sprites.vfx_heal_shock) {
       s.blitCentered(sprites.vfx_heal_shock, 160, 86, 0.95 + t * 0.6);
     }
@@ -1749,17 +1803,19 @@ function renderAdrenalineStealGif(sprites: SpriteLibrary, state: GameState): Ren
       const plungeY = Math.round(66 + Math.min(1, t * 1.25) * 22);
       s.blitCentered(adrSprite, 160, plungeY, 1.7 + Math.sin(t * Math.PI) * 0.5);
     }
-    s = s.shifted(shakeX, shakeY);
-    s.applyCrtScanlines(26);
+    if (shakeX !== 0 || shakeY !== 0) {
+      s = s.shifted(shakeX, shakeY);
+    }
+    s.applyCrtScanlines(28);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
   }
 
   // Stage 2 (26..57 = 1600ms): Jagged Electric Tether + Physical Item Flight across the table!
   const adrStage2Base = buildBaseCombatFrame(sprites, state, {
     hideGun: true,
-    bannerText: `CƯỚP: ${stolenMeta.shortName}!`,
+    bannerText: `LẤY ${stolenMeta.shortName}`,
     bannerColor: COL_CRT_CYAN,
-    tickerText: `${shortTickerName(actor.name, 62)} GIẬT ${stolenMeta.shortName} CỦA ${shortTickerName(victim.name, 62)}!`,
+    tickerText: `${shortTickerName(actor.name, 62)} LẤY ${stolenMeta.shortName} CỦA ${shortTickerName(victim.name, 62)}`,
     tickerAccent: COL_CRT_CYAN,
   });
 
@@ -1803,7 +1859,7 @@ function renderAdrenalineStealGif(sprites: SpriteLibrary, state: GameState): Ren
       s.blitCentered(stolenSprite, ix, iy, 1.3 + t * 0.72);
     }
 
-    s.applyCrtScanlines(26);
+    s.applyCrtScanlines(28);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
   }
 
@@ -1811,7 +1867,7 @@ function renderAdrenalineStealGif(sprites: SpriteLibrary, state: GameState): Ren
   const adrStage3Base = buildBaseCombatFrame(sprites, state, {
     bannerText: `DÙNG NGAY: ${stolenMeta.shortName}`,
     bannerColor: COL_CRT_GREEN,
-    tickerText: `ADRENALINE: ${shortTickerName(actor.name, 68)} CƯỚP ${stolenMeta.shortName}!`,
+    tickerText: `ADRENALINE: ${shortTickerName(actor.name, 68)} LẤY ${stolenMeta.shortName}`,
     tickerAccent: COL_CRT_GREEN,
   });
   adrStage3Base.drawPanel(120, 50, 80, 68, {
@@ -1836,14 +1892,14 @@ function renderAdrenalineStealGif(sprites: SpriteLibrary, state: GameState): Ren
       const arcY = Math.round(85 - Math.sin(bt * Math.PI) * 18);
       s.blitCentered(ej, Math.round(196 + bt * 18), arcY, 1);
     }
-    s.applyCrtScanlines(26);
+    s.applyCrtScanlines(28);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
   }
 
   // Stage 4 (86..107 = 1100ms): Clean settled board hold (coalesced losslessly!)
   const activeName = shortTickerName(state.players[state.currentTurn]?.name ?? '', 78);
   const settledAdr = buildBaseCombatFrame(sprites, state, {
-    tickerText: `LƯỢT: ${activeName} - CHỌN BẮN HOẶC DÙNG ĐỒ`,
+    tickerText: `LƯỢT ${activeName} - CHỌN BẮN HOẶC DÙNG ĐỒ`,
     tickerAccent: COL_CRT_GREEN,
   });
   settledAdr.applyCrtScanlines(28);
@@ -1861,6 +1917,7 @@ function renderAdrenalineStealGif(sprites: SpriteLibrary, state: GameState): Ren
     frameCount: frames.length,
     fps: Math.round(1000 / FRAME_MS_ACTION),
     durationMs: sumFrameDuration(frames),
+    sfxSyncOffsetMs: 58 * FRAME_MS_ACTION,
   };
 }
 
@@ -1897,16 +1954,16 @@ function renderBetweenRoundsGif(sprites: SpriteLibrary, state: GameState): Rende
       border: pulse ? COL_AMBER : COL_CRT_GREEN,
       accent: COL_CRT_GREEN,
     });
-    surface.text(`KẾT THÚC HIỆP ${state.round}!`, 160, 38, COL_AMBER, { align: 'center' });
+    surface.text(`HẾT HIỆP ${state.round}`, 160, 38, COL_AMBER, { align: 'center' });
     surface.text(
-      `${truncatePixelText(winnerName, 145, 1)} GIÀNH CHIẾN THẮNG HIỆP NÀY!`,
+      `${truncatePixelText(winnerName, 145, 1)} THẮNG HIỆP NÀY`,
       160,
       53,
       COL_CRT_GREEN,
       { align: 'center' }
     );
     surface.text(
-      `HIỆP ${nextRound}: FULL TIM + PHÁT ĐỒ + XÁO ĐẠN MỚI`,
+      `HIỆP ${nextRound}: HỒI ĐẦY TIM + PHÁT ĐỒ MỚI`,
       160,
       68,
       COL_CRT_CYAN,
@@ -1956,7 +2013,7 @@ function renderBetweenRoundsGif(sprites: SpriteLibrary, state: GameState): Rende
 
     drawBottomTicker(
       surface,
-      `BẤM [SẴN SÀNG HIỆP ${nextRound}] KHI MỌI NGƯỜI ĐÃ SẴN SÀNG!`,
+      `BẤM [SẴN SÀNG HIỆP ${nextRound}] ĐỂ BẮT ĐẦU HIỆP MỚI`,
       pulse ? COL_CRT_GREEN : COL_AMBER
     );
     surface.applyCrtScanlines(26);
@@ -2006,7 +2063,7 @@ function renderVictoryGif(sprites: SpriteLibrary, state: GameState): RenderedBoa
     surface.fillRect(0, 0, NATIVE_W, 24, [7, 10, 14, 238]);
     surface.fillRect(0, 24, NATIVE_W, 1, pulse ? COL_AMBER : COL_CRT_GREEN);
     surface.text(
-      state.isRanked ? 'KẾT THÚC TRẬN RANK - TỔNG KẾT' : 'TRẬN ĐẤU KẾT THÚC - KẺ SỐNG SÓT',
+      state.isRanked ? 'KẾT THÚC TRẬN XẾP HẠNG' : 'KẾT THÚC TRẬN ĐẤU',
       NATIVE_W / 2,
       8,
       COL_AMBER,
@@ -2021,9 +2078,13 @@ function renderVictoryGif(sprites: SpriteLibrary, state: GameState): RenderedBoa
     surface.text(truncatePixelText(winner.name, 84, 1), 106, 55, COL_WHITE, { align: 'center' });
     surface.text(scoreLine, 106, 70, COL_AMBER, { align: 'center' });
     if (state.settlement && state.settlement.isRanked && state.settlement.winnerGain > 0) {
-      surface.text(`+${state.settlement.winnerGain} RP (${state.settlement.winnerBalance} RP)`, 106, 85, COL_CRT_GREEN, {
-        align: 'center',
-      });
+      surface.text(
+        `+${state.settlement.winnerGain} ĐIỂM (${state.settlement.winnerBalance}Đ)`,
+        106,
+        85,
+        COL_CRT_GREEN,
+        { align: 'center' }
+      );
       surface.text(
         state.settlement.promoted ? `LÊN ${winTier.shortName}!` : winTier.shortName,
         106,
@@ -2038,7 +2099,7 @@ function renderVictoryGif(sprites: SpriteLibrary, state: GameState): RenderedBoa
     // Loser panel
     surface.drawPanel(166, 32, 144, 88, { border: COL_DANGER_RED, accent: COL_DANGER_RED });
     surface.blitCentered(sprites.skull_dead, 194, 72, 0.9);
-    surface.text('BẠI TRẬN', 258, 40, COL_DANGER_RED, { align: 'center' });
+    surface.text('THUA CUỘC', 258, 40, COL_DANGER_RED, { align: 'center' });
     surface.text(
       truncatePixelText(
         state.players.length > 2 ? `${state.players.length - 1} NGƯỜI THUA` : loser.name,
@@ -2051,7 +2112,7 @@ function renderVictoryGif(sprites: SpriteLibrary, state: GameState): RenderedBoa
       { align: 'center' }
     );
     surface.text(
-      state.isRanked ? `MẤT -${state.rankStake} RP` : 'ĐẤU THƯỜNG',
+      state.isRanked ? `TRỪ ${state.rankStake} ĐIỂM` : 'ĐẤU THƯỜNG',
       258,
       74,
       state.isRanked ? COL_DANGER_RED : COL_MUTED,
@@ -2072,7 +2133,7 @@ function renderVictoryGif(sprites: SpriteLibrary, state: GameState): RenderedBoa
 
     drawBottomTicker(
       surface,
-      `CHÚC MỪNG ${winner.name}! BẤM [TÁI ĐẤU] ĐỂ PHỤC THÙ NGAY.`,
+      `CHÚC MỪNG ${winner.name}! BẤM [TÁI ĐẤU] ĐỂ CHƠI TIẾP.`,
       COL_AMBER
     );
     surface.applyCrtScanlines(28);
@@ -2101,8 +2162,8 @@ export function renderStaticBoardSnapshot(state: GameState): RenderedBoardMedia 
   const sprites = loadSpriteLibrary();
   const activeName = shortTickerName(state.players[state.currentTurn]?.name ?? '', 78);
   const tickerText = state.barrelSawed
-    ? `NÒNG CƯA X2! LƯỢT: ${activeName} - CHỌN BẮN!`
-    : `LƯỢT: ${activeName} - CHỌN BẮN HOẶC DÙNG ĐỒ`;
+    ? `NÒNG ĐÃ CƯA X2 - LƯỢT ${activeName}`
+    : `LƯỢT ${activeName} - CHỌN BẮN HOẶC DÙNG ĐỒ`;
   const surface = buildBaseCombatFrame(sprites, state, {
     tickerText,
     tickerAccent: state.barrelSawed ? COL_DANGER_RED : COL_CRT_GREEN,
@@ -2199,12 +2260,12 @@ export function renderPrivateIntelCard(intel: PrivateIntel): RenderedBoardMedia 
 
   const headline =
     intel.shellType === 'live'
-      ? 'ĐẠN ĐỎ (THẬT!)'
+      ? 'ĐẠN ĐỎ (GÂY MẤT TIM)'
       : intel.shellType === 'blank'
-        ? 'ĐẠN XANH (GIẢ!)'
+        ? 'ĐẠN XANH (KHÔNG NỔ)'
         : intel.kind === 'inverter'
-          ? 'ĐÃ ĐẢO CỰC ĐẠN!'
-          : 'TÍN HIỆU NHIỄU...';
+          ? 'ĐÃ ĐỔI MÀU VIÊN ĐẠN'
+          : 'KHÔNG CÓ TÍN HIỆU';
 
   surface.text(headline, 80, 32, accent, { scale: 1 });
 
@@ -2221,14 +2282,14 @@ export function renderPrivateIntelCard(intel: PrivateIntel): RenderedBoardMedia 
 
   const tip =
     intel.shellType === 'live'
-      ? 'NHẮM ĐỐI THỦ HOẶC CƯA NÒNG!'
+      ? 'BẮN ĐỐI THỦ HOẶC DÙNG CƯA SẮT'
       : intel.shellType === 'blank'
-        ? 'TỰ BẮN MÌNH ĐỂ GIỮ LƯỢT!'
-        : 'NHỚ KỸ TRƯỚC KHI BÓP CÒ!';
+        ? 'TỰ BẮN MÌNH ĐỂ GIỮ LƯỢT'
+        : 'GHI NHỚ KỸ TRƯỚC KHI BẮN';
   surface.text(truncatePixelText(tip, 150, 1), 80, 64, COL_WHITE);
 
   surface.fillRect(4, h - 18, w - 8, 14, [15, 20, 28, 255]);
-  surface.text('TIN NHẮN ẨN - CHỈ MÌNH BẠN THẤY', w / 2, h - 14, COL_MUTED, {
+  surface.text('TIN NHẮN RIÊNG - CHỈ MÌNH BẠN THẤY', w / 2, h - 14, COL_MUTED, {
     align: 'center',
   });
 
@@ -2248,8 +2309,7 @@ export function renderPrivateIntelCard(intel: PrivateIntel): RenderedBoardMedia 
 }
 
 /**
- * Renders a razor-sharp 640x400 Industrial CRT Pixel Art Top-9 Ranked Leaderboard PNG card
- * complete with Pixel Art Rank Tier Emblems!
+ * Renders a 640x400 Top-9 Ranked Leaderboard PNG card with Rank Tier Emblems.
  */
 export function renderLeaderboardCard(
   entries: PlayerLedgerEntry[],
@@ -2263,7 +2323,7 @@ export function renderLeaderboardCard(
   // Header
   surface.fillRect(0, 0, NATIVE_W, 22, [8, 12, 18, 245]);
   surface.fillRect(0, 22, NATIVE_W, 1, COL_AMBER);
-  surface.text('BẢNG XẾP HẠNG RANK CÒ QUAY', 8, 7, COL_AMBER);
+  surface.text('BẢNG XẾP HẠNG CÒ QUAY', 8, 7, COL_AMBER);
   surface.text(truncatePixelText(serverName, 104, 1), NATIVE_W - 8, 7, COL_CRT_CYAN, {
     align: 'right',
   });
@@ -2278,15 +2338,15 @@ export function renderLeaderboardCard(
   // Column labels
   surface.fillRect(8, 29, NATIVE_W - 16, 12, [16, 22, 32, 245]);
   surface.text('#', 13, 32, COL_MUTED);
-  surface.text('CAO THỦ', 32, 32, COL_MUTED);
-  surface.text('BẬC RANK', 142, 32, COL_CRT_CYAN);
-  surface.text('RP', 230, 32, COL_AMBER, { align: 'right' });
-  surface.text('W/L', 276, 32, COL_CRT_GREEN, { align: 'right' });
+  surface.text('NGƯỜI CHƠI', 32, 32, COL_MUTED);
+  surface.text('BẬC HẠNG', 142, 32, COL_CRT_CYAN);
+  surface.text('ĐIỂM', 230, 32, COL_AMBER, { align: 'right' });
+  surface.text('T/B', 276, 32, COL_CRT_GREEN, { align: 'right' });
   surface.text('CHUỖI', 310, 32, COL_CRT_CYAN, { align: 'right' });
 
   const top = entries.slice(0, 9);
   if (top.length === 0) {
-    surface.text('CHƯA CÓ AI ĐẤU RANK - DÙNG /COQUAY RANK:BẬT!', 160, 96, COL_MUTED, {
+    surface.text('CHƯA CÓ AI ĐẤU XẾP HẠNG - HÃY MỞ BÀN ĐỂ LÊN BẢNG', 160, 96, COL_MUTED, {
       align: 'center',
     });
   } else {
@@ -2316,7 +2376,7 @@ export function renderLeaderboardCard(
 
   drawBottomTicker(
     surface,
-    'RANK +-2 RP/TRẬN - XEM 8 BẬC BẰNG /COQUAY RANK',
+    'MỖI TRẬN ĐẶT 2 ĐIỂM - DÙNG /COQUAY RANK XEM 8 BẬC',
     COL_AMBER
   );
   surface.applyCrtScanlines(26);
@@ -2359,7 +2419,7 @@ export function renderRankProfileCard(params: {
   // Header
   surface.fillRect(0, 0, NATIVE_W, 22, [8, 12, 18, 245]);
   surface.fillRect(0, 22, NATIVE_W, 1, tierCol);
-  surface.text('HỒ SƠ RANK CÒ QUAY SHOTGUN', 8, 7, tierCol);
+  surface.text('HỒ SƠ XẾP HẠNG CÒ QUAY', 8, 7, tierCol);
   surface.text(
     params.serverRank > 0 ? `HẠNG #${params.serverRank}/${params.totalPlayers}` : 'CHƯA XẾP HẠNG',
     NATIVE_W - 8,
@@ -2385,11 +2445,11 @@ export function renderRankProfileCard(params: {
 
   surface.text(truncatePixelText(params.playerName, 140, 1), 78, 34, COL_WHITE);
   surface.text(`BẬC: ${tier.shortName}`, 78, 46, tierCol);
-  surface.text(`${points} RP`, 304, 34, COL_AMBER, { align: 'right' });
-  surface.text(`${wins}W/${losses}L (${winRate}%)`, 304, 46, COL_CRT_GREEN, { align: 'right' });
-  surface.text(`CHUỖI MAX: X${bestStreak}`, 304, 58, COL_CRT_CYAN, { align: 'right' });
+  surface.text(`${points} ĐIỂM`, 304, 34, COL_AMBER, { align: 'right' });
+  surface.text(`${wins}T/${losses}B (${winRate}%)`, 304, 46, COL_CRT_GREEN, { align: 'right' });
+  surface.text(`CHUỖI: ${bestStreak}`, 304, 58, COL_CRT_CYAN, { align: 'right' });
 
-  surface.text(truncatePixelText(tier.tagline, 140, 1), 78, 58, COL_MUTED);
+  surface.text(truncatePixelText(tier.tagline, 145, 1), 78, 58, COL_MUTED);
 
   // Progress bar to next tier
   const barX = 78;
@@ -2408,7 +2468,7 @@ export function renderRankProfileCard(params: {
     }
     const nextTier = getRankTierById(tier.id + 1);
     surface.text(
-      `${points}/${tier.nextPoints} RP -> ${nextTier.shortName}`,
+      `${points}/${tier.nextPoints} ĐIỂM -> ${nextTier.shortName}`,
       barX + barW / 2,
       barY + 3,
       COL_WHITE,
@@ -2416,7 +2476,7 @@ export function renderRankProfileCard(params: {
     );
   } else {
     surface.fillRect(barX + 1, barY + 1, barW - 2, barH - 2, COL_CRT_GREEN);
-    surface.text('ĐỈNH CAO HUYỀN THOẠI CHỦ SÒNG!', barX + barW / 2, barY + 3, [6, 12, 8, 255], {
+    surface.text('ĐẠT BẬC CAO NHẤT: CHỦ SÒNG', barX + barW / 2, barY + 3, [6, 12, 8, 255], {
       align: 'center',
       shadow: false,
     });
@@ -2450,12 +2510,12 @@ export function renderRankProfileCard(params: {
     if (spr) {
       surface.blitScaled(spr, cx + 6, cy + 16, 15, 15);
     }
-    surface.text(`${t.minPoints}+ RP`, cx + 25, cy + 20, isCurrent ? COL_CRT_GREEN : COL_MUTED);
+    surface.text(`${t.minPoints}+ ĐIỂM`, cx + 24, cy + 20, isCurrent ? COL_CRT_GREEN : COL_MUTED);
   }
 
   drawBottomTicker(
     surface,
-    'RANK +-2 RP/TRẬN - MULTI 4P THẮNG ĂN TRỌN +6 RP!',
+    'MỖI NGƯỜI ĐẶT 2 ĐIỂM - BÀN 4 NGƯỜI THẮNG CỘNG 6 ĐIỂM',
     tierCol
   );
   surface.applyCrtScanlines(26);

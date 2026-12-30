@@ -115,7 +115,8 @@ async function bootstrap(): Promise<void> {
       if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
         await interaction
           .reply({
-            content: 'Khẩu shotgun bị kẹt đạn nhẹ (lỗi hệ thống). Hãy thử bấm lại!',
+            content:
+              'Bot vừa gặp trục trặc nhỏ khi xử lý thao tác của bạn. Bạn hãy đợi một giây rồi bấm lại nhé.',
             flags: MessageFlags.Ephemeral,
           })
           .catch(() => {});

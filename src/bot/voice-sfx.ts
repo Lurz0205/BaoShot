@@ -25,7 +25,10 @@ export type SoundEffectKind = 'live_shot' | 'blank_shot' | 'reload';
 
 export interface SyncedAudioCue {
   sfx?: SoundEffectKind;
+  /** Delay before firing SFX (and voice if voiceDelayMs is not set) */
   delayMs?: number;
+  /** Optional independent delay for voice narration (e.g. speak on GIF open while reload SFX fires at Stage 3) */
+  voiceDelayMs?: number;
   matchId?: string;
   voiceCue?: VoiceNarrationCue;
   /** Optional raw fallback TTS if no structured voiceCue is given */
@@ -111,31 +114,6 @@ export function splitTtsChunks(rawText: string, maxLen = 175): string[] {
   }
 
   return chunks;
-}
-
-async function fetchGoogleTtsMp3(chunk: string): Promise<Buffer> {
-  const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(
-    chunk
-  )}&tl=vi&client=tw-ob`;
-
-  const res = await fetch(url, {
-    headers: {
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
-      Referer: 'https://translate.google.com/',
-    },
-    signal: AbortSignal.timeout(4500),
-  });
-
-  if (!res.ok) {
-    throw new Error(`Google TTS HTTP ${res.status}`);
-  }
-  const arr = await res.arrayBuffer();
-  const buf = Buffer.from(arr);
-  if (buf.length < 256) {
-    throw new Error('Google TTS returned empty audio');
-  }
-  return buf;
 }
 
 /**
@@ -308,23 +286,23 @@ export class VoiceSfxManager {
       jobs.push(
         {
           key: `hit:${p.seat}`,
-          sentence: `Đùng! ${cleanName} dính đạn đỏ, mất một tim!`,
+          sentence: `${cleanName} trúng đạn đỏ và mất một tim.`,
         },
         {
           key: `blank_keep:${p.seat}`,
-          sentence: `Tạch! ${cleanName} tự bắn trúng đạn xanh, giữ luôn lượt bắn!`,
+          sentence: `${cleanName} tự bắn trúng đạn xanh nên được giữ nguyên lượt.`,
         },
         {
           key: `blank_act:${p.seat}`,
-          sentence: `Tạch! ${cleanName} bắn trúng đạn xanh, đổi lượt!`,
+          sentence: `${cleanName} bắn trúng đạn xanh nên lượt chuyển sang người khác.`,
         },
         {
           key: `x2:${p.seat}`,
-          sentence: `Bùm! Cưa nòng nhân hai, ${cleanName} bay thẳng hai tim!`,
+          sentence: `Nòng súng đã cưa, ${cleanName} trúng đạn đỏ và mất hai tim.`,
         },
         {
           key: `self_live:${p.seat}`,
-          sentence: `Trời ơi! ${cleanName} tự bắn trúng đạn đỏ rồi!`,
+          sentence: `Trời ơi, ${cleanName} tự bắn trúng đạn đỏ rồi.`,
         }
       );
     }
@@ -335,25 +313,25 @@ export class VoiceSfxManager {
       jobs.push(
         {
           key: `cuff:${p.seat}`,
-          sentence: `${cleanName} bị khóa còng tay, mất lượt kế tiếp!`,
+          sentence: `${cleanName} bị còng tay nên sẽ mất lượt kế tiếp.`,
         },
         {
           key: `steal:${p.seat}`,
-          sentence: `Quá gắt! ${cleanName} tiêm Adrenaline cướp đồ xài ngay!`,
+          sentence: `${cleanName} dùng Adrenaline lấy đồ của đối thủ và dùng luôn.`,
         },
         {
           key: `roundwin:${p.seat}`,
-          sentence: `Hết hiệp! ${cleanName} giành chiến thắng hiệp này!`,
+          sentence: `Hết hiệp này rồi, ${cleanName} đã giành phần thắng.`,
         },
         {
           key: `win:${p.seat}`,
-          sentence: `Chúc mừng ${cleanName} đã giành chiến thắng chung cuộc!`,
+          sentence: `Chúc mừng ${cleanName} đã thắng chung cuộc bàn này.`,
         }
       );
       if (isMulti) {
         jobs.push({
           key: `elim:${p.seat}`,
-          sentence: `${cleanName} đã bị loại khỏi bàn đấu!`,
+          sentence: `${cleanName} đã hết tim và bị loại khỏi bàn.`,
         });
       }
     }
@@ -361,22 +339,17 @@ export class VoiceSfxManager {
     const pendingJobs = jobs.filter((j) => !bank!.has(j.key));
     if (pendingJobs.length === 0) return;
 
-    // Run 2 lightweight concurrent workers so combat clips warm up during lobby/opening shuffle (~1.5-2s)
+    // Run 1 sequential Edge Neural worker with gentle spacing so Microsoft Edge never drops concurrent sockets
     void (async () => {
-      let cursor = 0;
-      const runWorker = async () => {
-        while (cursor < pendingJobs.length) {
-          if (!this.matchVoiceBanks.has(matchId) || !this.guilds.has(guildId)) return;
-          const job = pendingJobs[cursor++];
-          if (bank!.has(job.key)) continue;
-          const ogg = await this.getOrSynthesizeTtsOgg(job.sentence);
-          if (ogg && this.matchVoiceBanks.has(matchId)) {
-            bank!.set(job.key, ogg);
-          }
-          await new Promise((r) => setTimeout(r, 60));
+      for (const job of pendingJobs) {
+        if (!this.matchVoiceBanks.has(matchId) || !this.guilds.has(guildId)) return;
+        if (bank!.has(job.key)) continue;
+        const ogg = await this.getOrSynthesizeTtsOgg(job.sentence);
+        if (ogg && this.matchVoiceBanks.has(matchId)) {
+          bank!.set(job.key, ogg);
         }
-      };
-      await Promise.all([runWorker(), runWorker()]);
+        await new Promise((r) => setTimeout(r, 120));
+      }
     })();
   }
 
@@ -479,7 +452,8 @@ export class VoiceSfxManager {
       console.warn(`[voice] Failed joining voice channel ${channel.id}:`, msg);
       return {
         ok: false,
-        error: 'Bot không vào được kênh Voice (kiểm tra quyền Connect & Speak của bot).',
+        error:
+          'Bot không vào được kênh thoại của bạn. Hãy kiểm tra xem bot đã có quyền Kết nối và Nói trong kênh đó chưa rồi thử lại.',
       };
     }
   }
@@ -528,17 +502,25 @@ export class VoiceSfxManager {
 
     const promise = (async (): Promise<Buffer | null> => {
       try {
-        let mp3: Buffer;
-        try {
-          mp3 = await fetchEdgeNeuralTtsMp3(chunk, {
-            voice: 'vi-VN-NamMinhNeural',
-            rate: '+5%',
-            timeoutMs: 5500,
-          });
-        } catch (edgeErr) {
-          const edgeMsg = edgeErr instanceof Error ? edgeErr.message : String(edgeErr);
-          console.warn(`[voice-tts] Edge Neural fallback -> Google TTS (${edgeMsg})`);
-          mp3 = await fetchGoogleTtsMp3(chunk);
+        let mp3: Buffer | null = null;
+        let lastErr: unknown = null;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            mp3 = await fetchEdgeNeuralTtsMp3(chunk, {
+              voice: 'vi-VN-NamMinhNeural',
+              rate: '+5%',
+              timeoutMs: 6500,
+            });
+            break;
+          } catch (edgeErr) {
+            lastErr = edgeErr;
+            if (attempt < 3) {
+              await new Promise((r) => setTimeout(r, attempt * 300));
+            }
+          }
+        }
+        if (!mp3) {
+          throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? 'Edge Neural TTS failed'));
         }
         const ogg = await transcodeMp3ToOggOpus(mp3);
         if (this.ttsOggCache.size >= TTS_CACHE_MAX) {
@@ -551,7 +533,7 @@ export class VoiceSfxManager {
         return ogg;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        console.warn(`[voice-tts] Synthesize failed for "${chunk.slice(0, 40)}":`, msg);
+        console.warn(`[voice-tts] Edge Neural failed after retries for "${chunk.slice(0, 40)}":`, msg);
         return null;
       } finally {
         this.inflightTts.delete(chunk);
@@ -584,7 +566,13 @@ export class VoiceSfxManager {
       this.prefetchTts(guildId, cue.tts, cue.matchId, cue.voiceCue);
     }
 
-    const delay = Math.max(0, Math.round(cue.delayMs ?? 0));
+    const sfxDelay = Math.max(0, Math.round(cue.delayMs ?? 0));
+    const hasSplitVoiceDelay =
+      cue.voiceDelayMs !== undefined && hasSfx && hasVoice;
+    const voiceDelay = Math.max(
+      0,
+      Math.round(cue.voiceDelayMs ?? cue.delayMs ?? 0)
+    );
 
     // When a new combat SFX cue arrives, cancel any stale delayed audio timers from an older turn!
     if (hasSfx) {
@@ -594,29 +582,7 @@ export class VoiceSfxManager {
       state.pendingTimers.clear();
     }
 
-    const triggerNow = () => {
-      const liveState = this.guilds.get(guildId);
-      if (!liveState) return;
-
-      if (hasSfx) {
-        liveState.queue.length = 0;
-        liveState.currentResource = null;
-        liveState.processing = false;
-        if (liveState.player.state.status !== AudioPlayerStatus.Idle) {
-          liveState.player.stop(true);
-        }
-      } else if (liveState.queue.length > 3) {
-        liveState.queue.splice(0, liveState.queue.length - 2);
-      }
-
-      if (cue.sfx) {
-        const sfxBuf = this.sfxBank.get(cue.sfx);
-        if (sfxBuf) {
-          liveState.queue.push({ type: 'buffer', ogg: sfxBuf, label: `sfx:${cue.sfx}` });
-        }
-      }
-
-      // Resolve structured zero-lag VoiceCue first!
+    const pushVoiceItems = (liveState: GuildVoiceState): void => {
       const vc = cue.voiceCue;
       let queuedAnyVoice = false;
 
@@ -652,21 +618,76 @@ export class VoiceSfxManager {
           }
         }
       }
-
-      void this.pumpQueue(guildId);
     };
 
-    if (delay === 0) {
-      triggerNow();
+    const scheduleFn = (delay: number, fn: () => void) => {
+      if (delay === 0) {
+        fn();
+        return;
+      }
+      const timer = setTimeout(() => {
+        state.pendingTimers.delete(timer);
+        fn();
+      }, delay);
+      timer.unref();
+      state.pendingTimers.add(timer);
+    };
+
+    if (hasSplitVoiceDelay) {
+      // Split timeline (e.g. Reload / Round Clear): narration speaks right when GIF opens,
+      // and reload.ogg fires cleanly on the Stage 3 pump-action shotgun rack frame!
+      scheduleFn(voiceDelay, () => {
+        const liveState = this.guilds.get(guildId);
+        if (!liveState) return;
+        liveState.queue.length = 0;
+        liveState.currentResource = null;
+        liveState.processing = false;
+        if (liveState.player.state.status !== AudioPlayerStatus.Idle) {
+          liveState.player.stop(true);
+        }
+        pushVoiceItems(liveState);
+        void this.pumpQueue(guildId);
+      });
+
+      scheduleFn(sfxDelay, () => {
+        const liveState = this.guilds.get(guildId);
+        if (!liveState || !cue.sfx) return;
+        const sfxBuf = this.sfxBank.get(cue.sfx);
+        if (sfxBuf) {
+          liveState.queue.push({ type: 'buffer', ogg: sfxBuf, label: `sfx:${cue.sfx}` });
+          void this.pumpQueue(guildId);
+        }
+      });
       return true;
     }
 
-    const timer = setTimeout(() => {
-      state.pendingTimers.delete(timer);
-      triggerNow();
-    }, delay);
-    timer.unref();
-    state.pendingTimers.add(timer);
+    const triggerNow = () => {
+      const liveState = this.guilds.get(guildId);
+      if (!liveState) return;
+
+      if (hasSfx) {
+        liveState.queue.length = 0;
+        liveState.currentResource = null;
+        liveState.processing = false;
+        if (liveState.player.state.status !== AudioPlayerStatus.Idle) {
+          liveState.player.stop(true);
+        }
+      } else if (liveState.queue.length > 3) {
+        liveState.queue.splice(0, liveState.queue.length - 2);
+      }
+
+      if (cue.sfx) {
+        const sfxBuf = this.sfxBank.get(cue.sfx);
+        if (sfxBuf) {
+          liveState.queue.push({ type: 'buffer', ogg: sfxBuf, label: `sfx:${cue.sfx}` });
+        }
+      }
+
+      pushVoiceItems(liveState);
+      void this.pumpQueue(guildId);
+    };
+
+    scheduleFn(sfxDelay, triggerNow);
     return true;
   }
 

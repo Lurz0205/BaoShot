@@ -305,12 +305,12 @@ export function createMatch(opts: CreateMatchOptions): GameState {
 
   const modeTag =
     opts.mode === 'dealer'
-      ? 'Solo vs Chủ Sòng'
+      ? 'Chơi đơn với Chủ Sòng'
       : opts.mode === 'pvp'
-        ? '1v1 PvP'
-        : `Multiplayer (Tối đa ${maxPlayers} người)`;
-  const roundTag = maxRounds === 1 ? 'Đấu 1 Hiệp Sinh Tử' : 'Best-of-3 (3 Hiệp)';
-  const rankTag = isRanked ? ` — ĐẤU RANK (±${rankStake} RP)` : ' — Đánh Thường';
+        ? 'Đấu 1v1'
+        : `Đấu nhiều người (tối đa ${maxPlayers} người)`;
+  const roundTag = maxRounds === 1 ? 'Đấu 1 hiệp' : 'Đấu 3 hiệp';
+  const rankTag = isRanked ? `, đấu Rank cược ${rankStake} điểm` : ', đấu thường không tính điểm';
 
   const now = Date.now();
   const state: GameState = {
@@ -334,10 +334,10 @@ export function createMatch(opts: CreateMatchOptions): GameState {
     barrelSawed: false,
     pendingAdrenaline: false,
     feed: [
-      `Mở bàn ${modeTag} · ${roundTag}${rankTag}.`,
+      `Đã mở bàn ${modeTag} (${roundTag}${rankTag}).`,
       opts.mode === 'dealer'
-        ? `Chủ Sòng đã sẵn sàng (1/2). ${opts.hostName} bấm [Nhập Tên & Sẵn Sàng] để khai hỏa!`
-        : `Mỗi người bấm [Nhập Tên & Sẵn Sàng] — đủ người bàn tự xáo đạn khai hỏa!`,
+        ? `Chủ Sòng đã sẵn sàng. ${opts.hostName} hãy bấm Nhập Tên & Sẵn Sàng để bắt đầu.`
+        : `Mỗi người hãy bấm Nhập Tên & Sẵn Sàng. Khi đủ người, bàn sẽ tự động bắt đầu.`,
     ],
     lastVisual: {
       kind: 'idle',
@@ -412,12 +412,12 @@ function finalizeMatchStart(
   const starter = state.players[state.currentTurn].name;
   const roster = state.players.map((p) => p.name).join(' vs ');
   const roundLabel =
-    state.maxRounds === 1 ? 'ĐẤU 1 HIỆP SINH TỬ' : `HIỆP 1/${state.maxRounds}`;
+    state.maxRounds === 1 ? 'Trận 1 hiệp' : `Hiệp 1/${state.maxRounds}`;
   const totalShells = state.chamber.length;
 
   state.feed = [
-    `[KHAI HỎA] ${roster} — Đủ ${state.players.length}/${state.players.length} sẵn sàng!`,
-    `[NẠP ĐẠN] ${roundLabel}: Phát đồ + nạp ${totalShells} viên (tự đếm Đỏ/Xanh!) — Lượt đầu: ${starter}.`,
+    `${roster} đều đã sẵn sàng. Trận đấu bắt đầu.`,
+    `${roundLabel}: Bàn vừa phát đồ và nạp ${totalShells} viên vào băng đạn. Lượt đầu thuộc về ${starter}.`,
   ];
   state.lastVisual = {
     kind: 'reload',
@@ -458,12 +458,20 @@ export function setPlayerNameAndReady(
   rankInfo?: { tierId: number; points: number }
 ): ActionResult {
   if (state.phase !== 'lobby') {
-    return { ok: false, error: 'Trận đấu đã bắt đầu hoặc kết thúc rồi!', state };
+    return {
+      ok: false,
+      error: 'Trận đấu đã bắt đầu hoặc đã kết thúc nên không thể đăng ký thêm. Bạn hãy chờ ván sau hoặc mở bàn mới.',
+      state,
+    };
   }
 
   const cleanName = rawName.trim().replace(/\s+/g, ' ').slice(0, 18);
   if (!cleanName) {
-    return { ok: false, error: 'Tên hiển thị không được để trống!', state };
+    return {
+      ok: false,
+      error: 'Tên hiển thị đang bị trống. Bạn hãy bấm lại nút Sẵn Sàng và nhập ít nhất một ký tự.',
+      state,
+    };
   }
 
   let seat = getPlayerSeatById(state, userId);
@@ -472,7 +480,7 @@ export function setPlayerNameAndReady(
     if (state.mode === 'dealer') {
       return {
         ok: false,
-        error: `Bàn solo này là của ${state.players[0].name} đấu với Chủ Sòng!`,
+        error: `Đây là bàn chơi đơn của ${state.players[0].name} với Chủ Sòng nên bạn không thể vào. Hãy dùng lệnh /coquay để tự mở bàn mới.`,
         state,
       };
     }
@@ -481,7 +489,7 @@ export function setPlayerNameAndReady(
     if (!emptySeat) {
       return {
         ok: false,
-        error: 'Bàn đã đủ người rồi! Hãy mở bàn mới nếu muốn chơi.',
+        error: 'Bàn này đã đủ người chơi rồi. Bạn hãy chờ ván sau hoặc dùng lệnh /coquay để mở bàn mới.',
         state,
       };
     }
@@ -506,7 +514,7 @@ export function setPlayerNameAndReady(
   if (readyCount < state.maxPlayers) {
     state.feed = pushFeed(
       state.feed,
-      `[SẴN SÀNG ${readyCount}/${state.maxPlayers}] ${cleanName} đã ký tên và sẵn sàng!`
+      `${cleanName} đã nhập tên và sẵn sàng (${readyCount}/${state.maxPlayers}).`
     );
     return {
       ok: true,
@@ -527,14 +535,26 @@ export function startMultiMatchNow(
   rng: () => number = Math.random
 ): ActionResult {
   if (state.phase !== 'lobby' || state.mode !== 'multi') {
-    return { ok: false, error: 'Chỉ phòng chờ Multiplayer mới dùng được nút này!', state };
+    return {
+      ok: false,
+      error: 'Nút bắt đầu sớm chỉ dùng được khi đang ở phòng chờ của bàn nhiều người.',
+      state,
+    };
   }
   if (state.players[0].id !== userId) {
-    return { ok: false, error: 'Chỉ chủ bàn mới bấm Bắt Đầu Ngay được!', state };
+    return {
+      ok: false,
+      error: `Chỉ chủ bàn là ${state.players[0].name} mới có thể bấm bắt đầu sớm. Bạn hãy nhắc chủ bàn bấm nút này.`,
+      state,
+    };
   }
   const readyCount = getReadyCount(state);
   if (readyCount < 2) {
-    return { ok: false, error: 'Cần tối thiểu 2 người bấm Sẵn Sàng mới bắt đầu được!', state };
+    return {
+      ok: false,
+      error: 'Cần có ít nhất 2 người đã bấm sẵn sàng thì mới bắt đầu được. Hãy chờ thêm người vào bàn.',
+      state,
+    };
   }
   return finalizeMatchStart(state, rng);
 }
@@ -544,17 +564,25 @@ export function togglePlayerUnready(
   userId: string
 ): ActionResult {
   if (state.phase !== 'lobby') {
-    return { ok: false, error: 'Trận đấu đã bắt đầu rồi!', state };
+    return {
+      ok: false,
+      error: 'Trận đấu đã bắt đầu nên không thể bỏ sẵn sàng nữa.',
+      state,
+    };
   }
   const seat = getPlayerSeatById(state, userId);
   if (seat === null) {
-    return { ok: false, error: 'Bạn chưa ngồi vào bàn này.', state };
+    return {
+      ok: false,
+      error: 'Bạn chưa ngồi vào bàn này nên không có trạng thái sẵn sàng để hủy.',
+      state,
+    };
   }
   state.players[seat].ready = false;
   const count = getReadyCount(state);
   state.feed = pushFeed(
     state.feed,
-    `[HỦY SẴN SÀNG ${count}/${state.maxPlayers}] ${state.players[seat].name} tạm bỏ sẵn sàng.`
+    `${state.players[seat].name} vừa hủy sẵn sàng (${count}/${state.maxPlayers}).`
   );
   state.lastVisual = {
     kind: 'idle',
@@ -594,7 +622,7 @@ function advanceTurn(
     state.currentTurn = afterSkipped;
     state.feed = pushFeed(
       state.feed,
-      `[CÒNG TAY] ${nextPlayer.name} bị mất lượt — ${state.players[afterSkipped].name} cầm súng!`
+      `${nextPlayer.name} đang bị còng tay nên mất lượt này. ${state.players[afterSkipped].name} được đi tiếp.`
     );
     return { cuffedVictimName: nextPlayer.name };
   }
@@ -641,7 +669,7 @@ function checkPostActionOutcome(
       };
       state.feed = pushFeed(
         state.feed,
-        `[CHÍ MẠNG] ${roundWinner.name} kết liễu trận đấu! Đang tổng kết...`
+        `${roundWinner.name} đã thắng trận đấu. Bàn đang tổng kết kết quả.`
       );
       return { eventType: 'finish_match' };
     }
@@ -658,7 +686,7 @@ function checkPostActionOutcome(
     };
     state.feed = pushFeed(
       state.feed,
-      `[HẾT HIỆP ${state.round}] ${roundWinner.name} hạ gục đối thủ ăn hiệp ${state.round}!`
+      `Hiệp ${state.round} kết thúc. ${roundWinner.name} là người thắng hiệp này.`
     );
     return { eventType: 'round_break' };
   }
@@ -675,7 +703,7 @@ function checkPostActionOutcome(
     eliminatedName = state.players[lastVictimSeat].name;
     state.feed = pushFeed(
       state.feed,
-      `[BỊ LOẠI] ${eliminatedName} gục ngã! Còn ${aliveSeats.length} người sống sót.`
+      `${eliminatedName} đã hết tim và bị loại. Trên bàn còn lại ${aliveSeats.length} người.`
     );
   }
 
@@ -734,11 +762,11 @@ export function applyPendingTransition(
     }
 
     const scoreSummary = state.players
-      .map((p) => `${p.name}:${p.roundsWon}`)
+      .map((p) => `${p.name} ${p.roundsWon}`)
       .join(' - ');
     state.feed = pushFeed(
       state.feed,
-      `[KẾT THÚC] ${roundWinner.name} giành chiến thắng chung cuộc (${scoreSummary})!`
+      `Trận đấu kết thúc. ${roundWinner.name} giành chiến thắng chung cuộc (${scoreSummary}).`
     );
     state.lastVisual = {
       kind: 'victory',
@@ -749,7 +777,7 @@ export function applyPendingTransition(
     state.updatedAt = Date.now();
 
     const penText = state.penalty
-      ? ` Hình phạt cho ${roundLoser?.name ?? 'kẻ thua'}: ${state.penalty.title}.`
+      ? ` Hình phạt dành cho ${roundLoser?.name ?? 'người thua'} là: ${state.penalty.title}.`
       : '';
     const tts = `${pickTts('victory', { winner: roundWinner.name }, rng)}${penText}`;
 
@@ -780,7 +808,7 @@ export function applyPendingTransition(
 
     state.feed = pushFeed(
       state.feed,
-      `[NGHỈ GIỮA HIỆP] ${roundWinner} ăn Hiệp ${state.round}! Bấm [Sẵn Sàng Hiệp ${pending.nextRound}] để chiến tiếp.`
+      `${roundWinner} đã thắng hiệp ${state.round}. Mọi người hãy bấm Sẵn Sàng Hiệp ${pending.nextRound} để chơi tiếp.`
     );
     state.lastVisual = {
       kind: 'round_break',
@@ -798,7 +826,7 @@ export function applyPendingTransition(
         matchSentenceKey: `roundwin:${winSeat}`,
         clipId: pickRandom(['round_break_1', 'round_break_2'], rng),
       },
-      ttsNarration: `${roundWinner} thắng hiệp ${state.round}! Mọi người bấm sẵn sàng để bước sang hiệp ${pending.nextRound}.`,
+      ttsNarration: `${roundWinner} vừa thắng hiệp ${state.round}. Mọi người bấm sẵn sàng để sang hiệp ${pending.nextRound} nhé.`,
     };
   }
 
@@ -808,7 +836,7 @@ export function applyPendingTransition(
   const totalShells = state.chamber.length;
   state.feed = pushFeed(
     state.feed,
-    `[NẠP BĂNG MỚI] Hết đạn! Phát đồ + xáo ${totalShells} viên mới (tự đếm Đỏ/Xanh!) — Lượt: ${nextName}.`
+    `Băng đạn đã hết. Bàn phát thêm đồ và nạp ${totalShells} viên mới. Tới lượt ${nextName}.`
   );
   state.lastVisual = {
     kind: 'reload',
@@ -849,11 +877,19 @@ export function setPlayerReadyForNextRound(
   rng: () => number = Math.random
 ): ActionResult {
   if (state.phase !== 'round_intermission') {
-    return { ok: false, error: 'Hiện không phải giai đoạn nghỉ giữa hiệp!', state };
+    return {
+      ok: false,
+      error: 'Hiện tại bàn không ở màn hình nghỉ giữa hiệp nên không cần bấm nút này.',
+      state,
+    };
   }
   const seat = getPlayerSeatById(state, userId);
   if (seat === null) {
-    return { ok: false, error: 'Bạn không phải người chơi trong bàn này!', state };
+    return {
+      ok: false,
+      error: 'Bạn không ngồi trong bàn này nên không thể bấm sẵn sàng thay người khác.',
+      state,
+    };
   }
 
   state.players[seat].ready = true;
@@ -863,7 +899,7 @@ export function setPlayerReadyForNextRound(
   if (readyCount < total) {
     state.feed = pushFeed(
       state.feed,
-      `[SẴN SÀNG HIỆP ${state.round + 1}: ${readyCount}/${total}] ${state.players[seat].name} đã sẵn sàng!`
+      `${state.players[seat].name} đã sẵn sàng cho hiệp ${state.round + 1} (${readyCount}/${total}).`
     );
     state.lastVisual = {
       kind: 'round_break',
@@ -890,7 +926,7 @@ export function setPlayerReadyForNextRound(
   const totalShells = state.chamber.length;
   state.feed = pushFeed(
     state.feed,
-    `[HIỆP ${state.round}/${state.maxRounds}] Hồi full tim + phát đồ + nạp ${totalShells} viên (tự đếm Đỏ/Xanh!) — Lượt: ${starterName}.`
+    `Bắt đầu hiệp ${state.round}/${state.maxRounds}. Mọi người hồi đầy tim, nhận đồ mới và nạp ${totalShells} viên đạn. Lượt đầu của ${starterName}.`
   );
   state.lastVisual = {
     kind: 'round_clear',
@@ -936,20 +972,32 @@ export function shootShotgun(
   rng: () => number = Math.random
 ): ActionResult {
   if (state.phase !== 'playing') {
-    return { ok: false, error: 'Trận đấu chưa bắt đầu hoặc đã kết thúc.', state };
+    return {
+      ok: false,
+      error: 'Trận đấu chưa bắt đầu hoặc đã kết thúc nên không thể bắn lúc này.',
+      state,
+    };
   }
   if (state.pendingTransition) {
-    return { ok: false, error: 'Đang nạp băng đạn mới, đợi một chút!', state };
+    return {
+      ok: false,
+      error: 'Bàn đang chuyển lượt và nạp băng đạn mới. Bạn hãy đợi vài giây rồi thao tác tiếp.',
+      state,
+    };
   }
 
   const actorSeat = getPlayerSeatById(state, actorUserId);
   if (actorSeat === null) {
-    return { ok: false, error: 'Bạn không phải người chơi trong bàn này!', state };
+    return {
+      ok: false,
+      error: 'Bạn không ngồi trong bàn này nên không thể bắn. Hãy dùng lệnh /coquay để mở bàn mới.',
+      state,
+    };
   }
   if (actorSeat !== state.currentTurn) {
     return {
       ok: false,
-      error: `Chưa tới lượt bạn! Hiện tại ${state.players[state.currentTurn].name} đang cầm súng.`,
+      error: `Chưa tới lượt của bạn. Hãy chờ ${state.players[state.currentTurn].name} bắn xong rồi bấm lại.`,
       state,
     };
   }
@@ -970,7 +1018,11 @@ export function shootShotgun(
       !state.players[target].id ||
       state.players[target].hp <= 0
     ) {
-      return { ok: false, error: 'Mục tiêu đó đã bị loại hoặc không hợp lệ!', state };
+      return {
+        ok: false,
+        error: 'Người chơi bạn chọn đã hết tim hoặc không còn trên bàn. Hãy chọn mục tiêu khác.',
+        state,
+      };
     }
     targetSeat = target;
   }
@@ -993,11 +1045,11 @@ export function shootShotgun(
     const quip = isSelf
       ? pickRandom(LIVE_HIT_SELF_QUIPS, rng)
       : pickRandom(LIVE_HIT_OPPONENT_QUIPS, rng);
-    const sawTag = wasSawed ? ' [X2]' : '';
-    state.feed = pushFeed(
-      state.feed,
-      `[ĐÙNG${sawTag}] ${actor.name} bắn ${isSelf ? 'CHÍNH MÌNH' : victim.name} (-${damage} tim): ${quip}`
-    );
+    const sawNote = wasSawed ? ' với nòng đã cưa' : '';
+    const mainLine = isSelf
+      ? `${actor.name} tự bắn mình bằng đạn đỏ${sawNote}. ${actor.name} mất ${damage} tim và còn ${actor.hp} tim.`
+      : `${actor.name} bắn ${victim.name} bằng đạn đỏ${sawNote}. ${victim.name} mất ${damage} tim và còn ${victim.hp} tim.`;
+    state.feed = pushFeed(state.feed, `${mainLine} ${quip}`);
     if (isSelf) {
       ttsNarration = pickTts('liveHitSelf', { actor: actor.name, dmg: damage }, rng);
     } else if (wasSawed) {
@@ -1015,15 +1067,17 @@ export function shootShotgun(
     }
   } else {
     if (isSelf) {
+      const quip = pickRandom(BLANK_SELF_QUIPS, rng);
       state.feed = pushFeed(
         state.feed,
-        `[TẠCH] ${actor.name} tự bắn mình: ${pickRandom(BLANK_SELF_QUIPS, rng)}`
+        `${actor.name} tự bắn mình nhưng là đạn xanh, nên không mất tim và được đi tiếp. ${quip}`
       );
       ttsNarration = pickTts('blankSelf', { actor: actor.name }, rng);
     } else {
+      const quip = pickRandom(BLANK_OPPONENT_QUIPS, rng);
       state.feed = pushFeed(
         state.feed,
-        `[TẠCH] ${actor.name} bắn ${victim.name}: ${pickRandom(BLANK_OPPONENT_QUIPS, rng)}`
+        `${actor.name} bắn ${victim.name} nhưng là đạn xanh, nên ${victim.name} không mất tim và đổi lượt. ${quip}`
       );
       ttsNarration = pickTts(
         'blankOpponent',
@@ -1076,10 +1130,10 @@ export function shootShotgun(
 
   if (post.eventType === 'finish_match') {
     // Shot GIF plays first with impact clip; Victory voice plays when finish_match transition triggers!
-    ttsNarration = `${ttsNarration} Phát đạn chí mạng kết thúc trận đấu!`;
+    ttsNarration = `${ttsNarration} Phát bắn này đã khép lại trận đấu.`;
   } else if (post.eventType === 'round_break') {
     const rw = queuedTransition?.roundWinnerName ?? actor.name;
-    ttsNarration = `${ttsNarration} ${rw} đã hạ gục đối thủ kết thúc hiệp ${state.round}!`;
+    ttsNarration = `${ttsNarration} ${rw} đã thắng hiệp ${state.round}.`;
   } else if (blankSelfKeepTurn) {
     // Classic Buckshot Roulette rule: Blank shot on SELF -> KEEPS TURN!
     if (actor.jammed) {
@@ -1162,20 +1216,32 @@ export function useItem(
   const rng = opts?.rng ?? Math.random;
 
   if (state.phase !== 'playing') {
-    return { ok: false, error: 'Trận đấu chưa diễn ra hoặc đã kết thúc.', state };
+    return {
+      ok: false,
+      error: 'Trận đấu chưa diễn ra hoặc đã kết thúc nên bạn không thể dùng đồ lúc này.',
+      state,
+    };
   }
   if (state.pendingTransition) {
-    return { ok: false, error: 'Đang nạp băng đạn mới, đợi một chút!', state };
+    return {
+      ok: false,
+      error: 'Bàn đang nạp băng đạn mới. Bạn hãy chờ vài giây rồi chọn đồ sau.',
+      state,
+    };
   }
 
   const actorSeat = getPlayerSeatById(state, actorUserId);
   if (actorSeat === null) {
-    return { ok: false, error: 'Bạn không phải người chơi trong bàn này.', state };
+    return {
+      ok: false,
+      error: 'Bạn không ngồi trong bàn này nên không thể dùng đồ.',
+      state,
+    };
   }
   if (actorSeat !== state.currentTurn) {
     return {
       ok: false,
-      error: `Đợi chút! Đang là lượt của ${state.players[state.currentTurn].name}.`,
+      error: `Chưa tới lượt của bạn. Hãy chờ ${state.players[state.currentTurn].name} bắn xong rồi bấm lại.`,
       state,
     };
   }
@@ -1192,7 +1258,7 @@ export function useItem(
   if (actor.jammed && !opts?.fromAdrenaline) {
     return {
       ok: false,
-      error: 'Túi đồ của bạn đang bị PHÁ SÓNG lượt này — buộc phải bóp cò tay không!',
+      error: 'Bạn đang bị Phá Sóng nên không dùng được đồ trong lượt này. Hãy chọn bắn đối thủ hoặc tự bắn mình.',
       state,
     };
   }
@@ -1202,24 +1268,36 @@ export function useItem(
     if (idx === -1) {
       return {
         ok: false,
-        error: `Bạn không còn món ${ITEM_CATALOG[itemId].name} nào trên bàn.`,
+        error: `Bạn không còn món ${ITEM_CATALOG[itemId].name} nào trên bàn. Hãy chọn món đồ khác hoặc bắn luôn.`,
         state,
       };
     }
 
     if (itemId === 'handsaw' && state.barrelSawed) {
-      return { ok: false, error: 'Nòng súng đã cưa sẵn rồi, cưa nữa mất luôn khẩu súng!', state };
+      return {
+        ok: false,
+        error: 'Nòng súng đã được cưa sẵn cho phát bắn này rồi nên không thể dùng thêm Cưa Sắt. Hãy chọn món khác hoặc bắn.',
+        state,
+      };
     }
     if (itemId === 'handcuffs' && opponent.cuffed) {
-      return { ok: false, error: `${opponent.name} đang bị còng sẵn rồi!`, state };
+      return {
+        ok: false,
+        error: `${opponent.name} đang bị còng tay sẵn rồi nên không thể còng thêm. Hãy giữ Còng Tay cho lượt sau.`,
+        state,
+      };
     }
     if (itemId === 'jammer' && opponent.jammed) {
-      return { ok: false, error: `${opponent.name} đang bị phá sóng rồi!`, state };
+      return {
+        ok: false,
+        error: `${opponent.name} đang bị Phá Sóng rồi nên không cần dùng thêm. Hãy chọn hành động khác.`,
+        state,
+      };
     }
     if (itemId === 'cigarettes' && actor.wiresCut) {
       return {
         ok: false,
-        error: 'Dây kích tim đã bị CẮT ở chế độ Sinh Tử — thuốc lá không thể hồi máu nữa!',
+        error: 'Bạn đang bị Khóa Máu nên Thuốc Lá không thể hồi tim được nữa. Hãy chọn món đồ khác hoặc bắn.',
         state,
       };
     }
@@ -1231,7 +1309,7 @@ export function useItem(
       if (!hasStealable) {
         return {
           ok: false,
-          error: 'Không có đối thủ nào có vật phẩm để cướp bằng Adrenaline!',
+          error: 'Hiện không có đối thủ nào có đồ lấy được bằng Adrenaline (không lấy được Adrenaline khác). Hãy giữ lại cho lượt sau.',
           state,
         };
       }
@@ -1256,17 +1334,17 @@ export function useItem(
   switch (itemId) {
     case 'magnifying_glass': {
       const nextShell = state.chamber[0];
-      const label = nextShell === 'live' ? 'ĐẠN ĐỎ (ĐẠN THẬT)' : 'ĐẠN XANH (ĐẠN GIẢ)';
+      const label = nextShell === 'live' ? 'Đạn đỏ' : 'Đạn xanh';
       state.feed = pushFeed(
         state.feed,
-        `[KÍNH LÚP] ${actor.name} soi kín viên đạn đang nằm trong nòng...`
+        `${actor.name} dùng Kính Lúp để xem màu viên đạn đang nằm trong nòng.`
       );
       ttsNarration = pickTts('itemMag', { actor: actor.name }, rng);
       privateIntel = {
         recipientId: actor.id,
         kind: 'magnifying_glass',
-        title: 'KẾT QUẢ SOI KÍNH LÚP',
-        summary: `Viên đạn đang lên nòng (#1) là: ${label}`,
+        title: 'Kết quả xem bằng Kính Lúp',
+        summary: `Viên đạn đang nằm trong nòng là ${label}. Chỉ mình bạn thấy thông tin này.`,
         shellType: nextShell,
         shellPosition: 1,
         totalRemaining: state.chamber.length,
@@ -1278,7 +1356,7 @@ export function useItem(
       state.barrelSawed = true;
       state.feed = pushFeed(
         state.feed,
-        `[CƯA NÒNG] ${actor.name} cưa cụt nòng súng — phát tới X2 SÁT THƯƠNG!`
+        `${actor.name} dùng Cưa Sắt cắt ngắn nòng súng. Phát bắn kế tiếp nếu là đạn đỏ sẽ gây mất 2 tim.`
       );
       ttsNarration = pickTts('itemSaw', { actor: actor.name }, rng);
       break;
@@ -1291,16 +1369,16 @@ export function useItem(
       if (ejected) {
         ejectedShell = ejected;
         state.spentShells.push(ejected);
-        const shellLabel = ejected === 'live' ? 'ĐẠN ĐỎ' : 'ĐẠN XANH';
+        const shellLabel = ejected === 'live' ? 'đạn đỏ' : 'đạn xanh';
         state.feed = pushFeed(
           state.feed,
-          `[BIA HƠI] ${actor.name} nốc bia, kéo cò xả bỏ 1 viên ${shellLabel}!`
+          `${actor.name} uống Bia và bỏ ra một viên ${shellLabel} mà không mất lượt.`
         );
         ttsNarration = pickTts(
           'itemBeer',
           {
             actor: actor.name,
-            shell: ejected === 'live' ? 'đạn đỏ' : 'đạn xanh',
+            shell: shellLabel,
           },
           rng
         );
@@ -1314,14 +1392,14 @@ export function useItem(
         healDelta = 1;
         state.feed = pushFeed(
           state.feed,
-          `[THUỐC LÁ] ${actor.name} rít hơi thuốc, hồi +1 tim (${actor.hp}/${actor.maxHp}).`
+          `${actor.name} dùng Thuốc Lá, hồi lại 1 tim và hiện có ${actor.hp}/${actor.maxHp} tim.`
         );
         ttsNarration = pickTts('itemCigHeal', { actor: actor.name }, rng);
       } else {
         healDelta = 0;
         state.feed = pushFeed(
           state.feed,
-          `[THUỐC LÁ] ${actor.name} châm thuốc hút cho ngầu (máu đang đầy ${actor.hp}/${actor.maxHp}).`
+          `${actor.name} dùng Thuốc Lá nhưng tim đang đầy (${actor.hp}/${actor.maxHp} tim) nên bị phí.`
         );
         ttsNarration = pickTts('itemCigFull', { actor: actor.name }, rng);
       }
@@ -1332,7 +1410,7 @@ export function useItem(
       opponent.cuffed = true;
       state.feed = pushFeed(
         state.feed,
-        `[CÒNG TAY] ${actor.name} còng tay ${opponent.name} — mất trắng lượt kế tiếp!`
+        `${actor.name} dùng Còng Tay lên ${opponent.name}. ${opponent.name} sẽ bị mất lượt kế tiếp.`
       );
       ttsNarration = pickTts(
         'itemCuffs',
@@ -1345,7 +1423,7 @@ export function useItem(
     case 'burner_phone': {
       state.feed = pushFeed(
         state.feed,
-        `[ĐT CÙI] ${actor.name} áp Điện Thoại Cùi lên tai nghe giọng bí ẩn báo mật...`
+        `${actor.name} nghe Điện Thoại để biết màu một viên đạn phía sau trong băng.`
       );
       ttsNarration = pickTts('itemPhone', { actor: actor.name }, rng);
       const targetIdx =
@@ -1354,15 +1432,15 @@ export function useItem(
           : 1 + Math.floor(rng() * (state.chamber.length - 1));
       const shellType = state.chamber[targetIdx];
       const pos = targetIdx + 1;
-      const label = shellType === 'live' ? 'ĐẠN ĐỎ (THẬT!)' : 'ĐẠN XANH (GIẢ!)';
+      const label = shellType === 'live' ? 'đạn đỏ' : 'đạn xanh';
       privateIntel = {
         recipientId: actor.id,
         kind: 'burner_phone',
-        title: 'TÍN HIỆU ĐIỆN THOẠI CÙI',
+        title: 'Tin báo từ Điện Thoại',
         summary:
           pos === 1
-            ? `Giọng thì thầm: "Chỉ còn 1 viên cuối (#1)... là ${label}."`
-            : `Giọng thì thầm: "Viên thứ #${pos} tính từ nòng... là ${label}."`,
+            ? `Trong băng chỉ còn 1 viên duy nhất và đó là ${label}. Chỉ mình bạn thấy tin này.`
+            : `Viên đạn thứ ${pos} tính từ nòng súng là ${label}. Chỉ mình bạn thấy tin này.`,
         shellType,
         shellPosition: pos,
         totalRemaining: state.chamber.length,
@@ -1376,14 +1454,14 @@ export function useItem(
       }
       state.feed = pushFeed(
         state.feed,
-        `[ĐẢO CỰC] ${actor.name} gạt công tắc Bộ Đảo Cực — viên trong nòng đã bị tráo!`
+        `${actor.name} dùng Đảo Đạn. Viên đạn trong nòng vừa đổi màu.`
       );
       ttsNarration = pickTts('itemInverter', { actor: actor.name }, rng);
       privateIntel = {
         recipientId: actor.id,
         kind: 'inverter',
-        title: 'BỘ ĐẢO CỰC ĐÃ KÍCH HOẠT',
-        summary: 'Viên đạn trong nòng vừa đảo ngược kín (Đỏ <-> Xanh). Nhớ kỹ trước khi bóp cò!',
+        title: 'Đã dùng Đảo Đạn',
+        summary: 'Viên đạn trong nòng vừa đổi màu, đỏ thành xanh hoặc xanh thành đỏ. Bạn nhớ tính kỹ trước khi bắn.',
         totalRemaining: state.chamber.length,
       };
       break;
@@ -1397,10 +1475,10 @@ export function useItem(
           actor.hp = Math.min(actor.maxHp, actor.hp + 2);
         }
         healDelta = actor.hp - before;
-        state.feed = pushFeed(
-          state.feed,
-          `[THUỐC QUÁ ĐÁT] ${actor.name} hên vãi! Hồi +${healDelta} tim (${actor.hp}/${actor.maxHp}).`
-        );
+        const healText = actor.wiresCut
+          ? `${actor.name} dùng Thuốc Hết Hạn. Không bị trừ tim nhưng vì đang bị Khóa Máu nên vẫn còn ${actor.hp} tim.`
+          : `${actor.name} dùng Thuốc Hết Hạn và gặp may, hồi ${healDelta} tim và hiện có ${actor.hp}/${actor.maxHp} tim.`;
+        state.feed = pushFeed(state.feed, healText);
         ttsNarration = pickTts(
           'itemMedsHeal',
           { actor: actor.name, heal: healDelta },
@@ -1413,7 +1491,7 @@ export function useItem(
         possibleDeathSeat = actorSeat;
         state.feed = pushFeed(
           state.feed,
-          `[THUỐC QUÁ ĐÁT] ${actor.name} ăn phải thuốc mốc — ngộ độc mất -1 tim!`
+          `${actor.name} dùng Thuốc Hết Hạn nhưng bị phản tác dụng. ${actor.name} mất 1 tim và còn ${actor.hp} tim.`
         );
         ttsNarration = pickTts('itemMedsPoison', { actor: actor.name }, rng);
       }
@@ -1424,7 +1502,7 @@ export function useItem(
       opponent.jammed = true;
       state.feed = pushFeed(
         state.feed,
-        `[PHÁ SÓNG] ${actor.name} bật EMP! ${opponent.name} bị khóa toàn bộ đồ lượt tới.`
+        `${actor.name} dùng Phá Sóng lên ${opponent.name}. ${opponent.name} không dùng được đồ trong lượt kế tiếp.`
       );
       ttsNarration = pickTts(
         'itemJammer',
@@ -1448,13 +1526,17 @@ export function useItem(
       if (oppIdx === -1 || targetId === 'adrenaline') {
         actor.items.push('adrenaline');
         state.pendingAdrenaline = false;
-        return { ok: false, error: 'Món đồ đó không còn trên bàn đối thủ!', state };
+        return {
+          ok: false,
+          error: 'Món đồ bạn chọn không còn trên bàn đối thủ hoặc là Adrenaline nên không lấy được. Bạn hãy chọn món khác.',
+          state,
+        };
       }
       victimPlayer.items.splice(oppIdx, 1);
       state.pendingAdrenaline = false;
       state.feed = pushFeed(
         state.feed,
-        `[ADRENALINE] ${actor.name} giật phăng ${ITEM_CATALOG[targetId].name} của ${victimPlayer.name}!`
+        `${actor.name} dùng Adrenaline để lấy ${ITEM_CATALOG[targetId].name} của ${victimPlayer.name} và dùng ngay.`
       );
       const stolenRes = useItem(state, actorUserId, targetId, {
         fromAdrenaline: true,

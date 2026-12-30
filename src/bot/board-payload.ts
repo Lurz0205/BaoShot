@@ -56,8 +56,8 @@ export function buildReadyNameModal(matchId: string, defaultName: string): Modal
   const safeDefault = defaultName.trim().slice(0, 18);
   const nameInput = new TextInputBuilder()
     .setCustomId(READY_NAME_INPUT_ID)
-    .setLabel('Tên hiển thị trên bàn Cò Quay')
-    .setPlaceholder('VD: Sát Thủ Shotgun, Vua Lật Kèo...')
+    .setLabel('Tên bạn muốn hiện trên bàn chơi')
+    .setPlaceholder('Ví dụ: Minh Khôi, Nam, Linh...')
     .setStyle(TextInputStyle.Short)
     .setMinLength(1)
     .setMaxLength(18)
@@ -69,8 +69,20 @@ export function buildReadyNameModal(matchId: string, defaultName: string): Modal
 
   return new ModalBuilder()
     .setCustomId(buildCustomId('ready_modal', matchId))
-    .setTitle('Ký Tên & Sẵn Sàng Vào Bàn')
+    .setTitle('Nhập Tên & Sẵn Sàng')
     .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(nameInput));
+}
+
+function getSelectOptionDescription(id: ItemId): string {
+  const full = ITEM_CATALOG[id].description;
+  if (full.length <= 98) return full;
+  if (id === 'burner_phone') {
+    return 'Bạn biết màu một viên ngẫu nhiên phía sau trong băng đạn. Chỉ mình bạn thấy.';
+  }
+  if (id === 'expired_meds') {
+    return '50% cơ hội hồi 2 tim, 50% mất 1 tim. Khi Khóa Máu không hồi được nữa.';
+  }
+  return full.slice(0, 95);
 }
 
 function withPixelEmoji(btn: ButtonBuilder, emoji: PixelEmojiName): ButtonBuilder {
@@ -99,7 +111,7 @@ function formatRankBadge(tierId: number): string {
  */
 export function formatNewestFirstFeed(feed: string[], maxLines = 2): string {
   const latest = feed.slice(-maxLines).reverse();
-  if (latest.length === 0) return '> **▸ Bắt đầu ván đấu.**';
+  if (latest.length === 0) return '> **▸ Bàn chơi đã sẵn sàng bắt đầu.**';
 
   return latest
     .map((line, idx) => (idx === 0 ? `> **▸ ${line}**` : `-# ↳ ${line}`))
@@ -125,8 +137,7 @@ export interface BoardMessagePayload extends BaseMessageOptions {
 
 /**
  * Builds the single live board message using a direct top-level attachment (`embeds: []`)
- * so Discord renders the 640x400 pixel art GIF/PNG significantly wider (~550-640px)
- * instead of shrinking it inside an Embed box!
+ * so Discord renders the 640x400 board GIF/PNG at full width instead of shrinking it in an Embed box.
  */
 export function buildBoardPayloadWithMeta(
   state: GameState,
@@ -134,42 +145,42 @@ export function buildBoardPayloadWithMeta(
 ): { payload: BoardMessagePayload; media: RenderedBoardMedia } {
   const media = renderGameBoard(state, { forceStatic: opts?.forceStatic });
   const file = new AttachmentBuilder(media.buffer, { name: media.filename });
-  const isSuddenDeath =
+  const isHealthLocked =
     (state.round >= 3 || state.maxRounds === 1) &&
     state.players.some((p) => p.wiresCut);
 
   const activePlayer = state.players[state.currentTurn] ?? state.players[0];
   const rem = getRemainingCounts(state);
   const voiceTag = opts?.voiceChannelName
-    ? `  ·  ${pxText('px_voice', '[VOICE]')} ${opts.voiceChannelName}`
+    ? `  ·  ${pxText('px_voice', '[THOẠI]')} ${opts.voiceChannelName}`
     : '';
   const rankModeTag = state.isRanked
-    ? `${pxText('px_rank_4', '[RANK]')} **Rank (±${state.rankStake} RP)**`
+    ? `${pxText('px_rank_4', '[XẾP HẠNG]')} **Đấu Xếp Hạng (±${state.rankStake} điểm)**`
     : `${pxText('px_target', '[THƯỜNG]')} Đấu Thường`;
 
   const lines: string[] = [];
 
   if (state.phase === 'lobby') {
     const readyCount = getReadyCount(state);
-    const okPx = pxText('px_hp_on', '[OK]');
-    const waitPx = pxText('px_hp_off', '[...]');
-    const penaltyStr = state.enablePenalty ? `${pxText('px_wheel', '[PHẠT]')} Bật` : 'Tắt';
-    const roundStr = state.maxRounds === 1 ? '1 Hiệp' : '3 Hiệp';
+    const okPx = pxText('px_hp_on', '[Sẵn sàng]');
+    const waitPx = pxText('px_hp_off', '[Chờ]');
+    const penaltyStr = state.enablePenalty ? `${pxText('px_wheel', '[Phạt]')} Bật` : 'Tắt';
+    const roundStr = state.maxRounds === 1 ? '1 hiệp' : '3 hiệp';
     const modeTitle =
       state.mode === 'dealer'
-        ? 'SOLO CHỦ SÒNG'
+        ? 'ĐẤU VỚI CHỦ SÒNG'
         : state.mode === 'multi'
-          ? `MULTI ${state.maxPlayers}P`
-          : 'ĐẤU 1V1';
+          ? `BÀN ${state.maxPlayers} NGƯỜI`
+          : 'ĐẤU TAY ĐÔI';
 
     lines.push(
-      `### ${pxText('px_join', '[PHÒNG CHỜ]')} CÒ QUAY — ${modeTitle} (${readyCount}/${state.maxPlayers} SẴN SÀNG)`
+      `### ${pxText('px_join', '[PHÒNG CHỜ]')} CÒ QUAY — ${modeTitle} (${readyCount}/${state.maxPlayers} người sẵn sàng)`
     );
-    lines.push(`${roundStr}  ·  ${rankModeTag}  ·  Phạt: ${penaltyStr}${voiceTag}`);
+    lines.push(`${roundStr}  ·  ${rankModeTag}  ·  Hình phạt: ${penaltyStr}${voiceTag}`);
 
     const seatSummary = state.players
       .map((p, idx) => {
-        if (!p.id) return `${waitPx} Ghế ${idx + 1}: _Trống_`;
+        if (!p.id) return `${waitPx} Ghế ${idx + 1}: _Đang trống_`;
         const badge = formatRankBadge(p.rankTierId || 1);
         const status = p.ready ? okPx : waitPx;
         return p.isBot
@@ -179,20 +190,23 @@ export function buildBoardPayloadWithMeta(
       .join('  ·  ');
     lines.push(seatSummary);
     lines.push(
-      `-# ${pxText('px_alert', '[MẸO GIF]')} Cài đặt Discord → Trợ năng → Bật **"Tự động phát ảnh GIF khi mở Discord"** để xem mượt.`
+      `-# ${pxText('px_alert', '[MẸO]')} Bạn hãy vào Cài đặt Discord → Trợ năng → bật mục **"Tự động phát ảnh GIF khi mở Discord"** để hình ảnh trong trận tự chạy mà không cần rê chuột.`
     );
   } else if (state.phase === 'round_intermission') {
     const readyCount = getReadyCount(state);
     const total = state.players.length;
     const nextRound = state.round + 1;
-    const okPx = pxText('px_hp_on', '[OK]');
-    const waitPx = pxText('px_hp_off', '[...]');
+    const okPx = pxText('px_hp_on', '[Sẵn sàng]');
+    const waitPx = pxText('px_hp_off', '[Chờ]');
     const scoreLine = state.players
-      .map((p) => `${p.ready ? okPx : waitPx} ${formatRankBadge(p.rankTierId || 1)} **${p.name}** (${p.roundsWon}W)`)
+      .map(
+        (p) =>
+          `${p.ready ? okPx : waitPx} ${formatRankBadge(p.rankTierId || 1)} **${p.name}** (${p.roundsWon} thắng)`
+      )
       .join('  ·  ');
 
     lines.push(
-      `### ${pxText('px_crown', '[HẾT HIỆP]')} NGHỈ GIỮA HIỆP — SANG HIỆP ${nextRound}/${state.maxRounds} (${readyCount}/${total} SẴN SÀNG)`
+      `### ${pxText('px_crown', '[HẾT HIỆP]')} NGHỈ GIỮA HIỆP — SANG HIỆP ${nextRound}/${state.maxRounds} (${readyCount}/${total} người sẵn sàng)`
     );
     lines.push(`${scoreLine}${voiceTag}`);
     lines.push(formatNewestFirstFeed(state.feed, 1));
@@ -201,7 +215,7 @@ export function buildBoardPayloadWithMeta(
     const loser = state.players[state.loserSeat ?? 1] ?? state.players[1] ?? state.players[0];
     const scoreLine =
       state.players.length > 2
-        ? state.players.map((p) => `${p.name} (${p.roundsWon}W)`).join(' · ')
+        ? state.players.map((p) => `${p.name} (${p.roundsWon} thắng)`).join(' · ')
         : `${state.players[0].roundsWon} - ${state.players[1].roundsWon}`;
 
     lines.push(
@@ -212,35 +226,37 @@ export function buildBoardPayloadWithMeta(
       if (state.settlement.isRanked && state.settlement.winnerGain > 0) {
         const wTier = getRankTierById(state.settlement.winnerTierId);
         const promoText = state.settlement.promoted
-          ? `  ${pxText('px_alert', '[LÊN HẠNG!]')} **THĂNG HẠNG ${wTier.name.toUpperCase()}!**`
+          ? `  ${pxText('px_alert', '[LÊN HẠNG]')} **Lên bậc ${wTier.name}!**`
           : '';
         lines.push(
-          `${formatRankBadge(wTier.id)} **${winner.name}** **+${state.settlement.winnerGain} RP** → **${wTier.name} (${state.settlement.winnerBalance} RP)**${promoText}  ·  ${pxText('px_skull', '[THUA]')} ${loser.name}`
+          `${formatRankBadge(wTier.id)} **${winner.name}** nhận **+${state.settlement.winnerGain} điểm** → **${wTier.name} (${state.settlement.winnerBalance} điểm)**${promoText}  ·  ${pxText('px_skull', '[THUA]')} ${loser.name}`
         );
       } else {
         lines.push(
-          `${pxText('px_skull', '[THUA]')} ${loser.name}  ·  -# Đấu Thường (bật \`rank: True\` để leo hạng ±${RANK_STAKE_POINTS} RP)`
+          `${pxText('px_skull', '[THUA]')} ${loser.name}  ·  -# Trận đấu thường không tính điểm (hãy bật \`rank: True\` để đấu tính ±${RANK_STAKE_POINTS} điểm).`
         );
       }
     }
 
     if (state.penalty) {
       lines.push(
-        `> ${pxText('px_wheel', '[PHẠT]')} **${state.penalty.title}** — ${state.penalty.detail}`
+        `> ${pxText('px_wheel', '[HÌNH PHẠT]')} **${state.penalty.title}** — ${state.penalty.detail}`
       );
     }
 
-    lines.push('-# Dùng `/coquay rank` xem 8 bậc hạng · `/coquay bxh` xem Top Server · Bấm **Tái Đấu** để chơi tiếp!');
+    lines.push(
+      '-# Bạn có thể dùng `/coquay rank` để xem 8 bậc hạng, `/coquay bxh` để xem bảng xếp hạng, hoặc bấm **Tái Đấu** để chơi thêm ván mới.'
+    );
   } else {
-    // Playing phase: ultra-clean, scannable header! (HP, badges & items are already drawn big on the 640x400 board!)
+    // Playing phase: scannable, clear header
     const titlePrefix =
       state.maxRounds === 1
-        ? `ĐẤU 1 HIỆP${isSuddenDeath ? ' · SINH TỬ' : ''}`
-        : `HIỆP ${state.round}/${state.maxRounds}${isSuddenDeath ? ' · SINH TỬ' : ''}`;
+        ? `TRẬN 1 HIỆP${isHealthLocked ? ' · KHÓA MÁU' : ''}`
+        : `HIỆP ${state.round}/${state.maxRounds}${isHealthLocked ? ' · KHÓA MÁU' : ''}`;
 
     const ammoLine = [
-      `${pxText('px_shell_unk', '[BUỒNG]')} **Còn ${rem.total} viên**`,
-      state.barrelSawed ? `${pxText('px_x2', '[X2]')} **NÒNG X2**` : null,
+      `${pxText('px_shell_unk', '[BĂNG ĐẠN]')} **Còn ${rem.total} viên**`,
+      state.barrelSawed ? `${pxText('px_x2', '[X2]')} **NÒNG ĐÃ CƯA (2 TIM)**` : null,
     ]
       .filter(Boolean)
       .join(' · ');
@@ -250,14 +266,14 @@ export function buildBoardPayloadWithMeta(
       .map((p) => {
         const flags = [
           p.cuffed ? `${pxText('px_cuffed', '[CÒNG]')} ${p.name}` : null,
-          p.jammed ? `${pxText('px_jam', '[EMP]')} ${p.name}` : null,
+          p.jammed ? `${pxText('px_jam', '[PHÁ SÓNG]')} ${p.name}` : null,
         ].filter(Boolean);
         return flags.join(' ');
       })
       .join(' · ');
 
     lines.push(
-      `### ${pxText('px_fire', '[CHIẾN]')} ${titlePrefix} — LƯỢT ${activePlayer.name.toUpperCase()}`
+      `### ${pxText('px_fire', '[ĐANG ĐẤU]')} ${titlePrefix} — LƯỢT CỦA ${activePlayer.name.toUpperCase()}`
     );
     lines.push(
       `${ammoLine}  ·  ${rankModeTag}${statusNotes ? `  ·  ${statusNotes}` : ''}${voiceTag}`
@@ -313,7 +329,7 @@ export function buildBoardComponents(
         withPixelEmoji(
           new ButtonBuilder()
             .setCustomId(buildCustomId('start_now', state.matchId))
-            .setLabel(`Bắt Đầu Ngay (${readyCount}P)`)
+            .setLabel(`Bắt Đầu Ngay (${readyCount} người)`)
             .setStyle(ButtonStyle.Primary)
             .setDisabled(readyCount < 2),
           'px_fire'
@@ -333,7 +349,7 @@ export function buildBoardComponents(
       withPixelEmoji(
         new ButtonBuilder()
           .setCustomId(buildCustomId('voice_toggle', state.matchId))
-          .setLabel(voiceActive ? 'Tắt Voice' : 'Voice + TTS')
+          .setLabel(voiceActive ? 'Tắt Giọng Đọc' : 'Bật Giọng Đọc')
           .setStyle(voiceActive ? ButtonStyle.Success : ButtonStyle.Secondary),
         'px_voice'
       ),
@@ -367,7 +383,7 @@ export function buildBoardComponents(
       withPixelEmoji(
         new ButtonBuilder()
           .setCustomId(buildCustomId('voice_toggle', state.matchId))
-          .setLabel(voiceActive ? 'Tắt Voice' : 'Voice + TTS')
+          .setLabel(voiceActive ? 'Tắt Giọng Đọc' : 'Bật Giọng Đọc')
           .setStyle(voiceActive ? ButtonStyle.Success : ButtonStyle.Secondary)
           .setDisabled(lockControls),
         'px_voice'
@@ -435,7 +451,7 @@ export function buildBoardComponents(
       withPixelEmoji(
         new ButtonBuilder()
           .setCustomId(buildCustomId('voice_toggle', state.matchId))
-          .setLabel(voiceActive ? 'Tắt Voice' : 'Voice + TTS')
+          .setLabel(voiceActive ? 'Tắt Giọng Đọc' : 'Bật Giọng Đọc')
           .setStyle(voiceActive ? ButtonStyle.Success : ButtonStyle.Secondary)
           .setDisabled(lockControls),
         'px_voice'
@@ -459,7 +475,7 @@ export function buildBoardComponents(
     );
     rows.push(combatRow);
   } else {
-    // Multiplayer 3-4 players: Row 1 = shoot each alive opponent + shoot self; Row 2 = utility
+    // Multi-player 3-4 players: Row 1 = shoot each alive opponent + shoot self; Row 2 = utility
     const shootButtons: ButtonBuilder[] = aliveOpponents.map((op) =>
       withPixelEmoji(
         new ButtonBuilder()
@@ -486,7 +502,7 @@ export function buildBoardComponents(
       withPixelEmoji(
         new ButtonBuilder()
           .setCustomId(buildCustomId('voice_toggle', state.matchId))
-          .setLabel(voiceActive ? 'Tắt Voice' : 'Voice + TTS')
+          .setLabel(voiceActive ? 'Tắt Giọng Đọc' : 'Bật Giọng Đọc')
           .setStyle(voiceActive ? ButtonStyle.Success : ButtonStyle.Secondary)
           .setDisabled(lockControls),
         'px_voice'
@@ -502,7 +518,7 @@ export function buildBoardComponents(
       withPixelEmoji(
         new ButtonBuilder()
           .setCustomId(buildCustomId('forfeit', state.matchId))
-          .setLabel('Bỏ Cuộc')
+          .setLabel('Xin Thua')
           .setStyle(ButtonStyle.Secondary)
           .setDisabled(lockControls),
         'px_skull'
@@ -525,9 +541,9 @@ export function buildBoardComponents(
         stealOptions.push(
           withOptionPixelEmoji(
             new StringSelectMenuOptionBuilder()
-              .setLabel(`Cướp [${op.name.slice(0, 10)}]: ${meta.name}`)
+              .setLabel(`Lấy từ ${op.name.slice(0, 10)}: ${meta.name}`)
               .setValue(val)
-              .setDescription(meta.description.slice(0, 95)),
+              .setDescription(getSelectOptionDescription(id)),
             ITEM_PIXEL_EMOJI[id]
           )
         );
@@ -537,7 +553,7 @@ export function buildBoardComponents(
     if (stealOptions.length > 0) {
       const stealMenu = new StringSelectMenuBuilder()
         .setCustomId(buildCustomId('steal_item', state.matchId))
-        .setPlaceholder('Chọn món đồ muốn CƯỚP và dùng ngay...')
+        .setPlaceholder('Chọn món đồ của đối thủ để lấy và dùng ngay...')
         .addOptions(stealOptions.slice(0, 25));
       rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(stealMenu));
     }
@@ -564,7 +580,7 @@ export function buildBoardComponents(
 
     const itemMenu = new StringSelectMenuBuilder()
       .setCustomId(buildCustomId('use_item', state.matchId))
-      .setPlaceholder(`Dùng vật phẩm (${activePlayer.items.length} món trên bàn)...`)
+      .setPlaceholder(`Chọn đồ để dùng (đang có ${activePlayer.items.length} món)...`)
       .addOptions(
         uniqueItems.map((id) => {
           const meta = ITEM_CATALOG[id];
@@ -573,7 +589,7 @@ export function buildBoardComponents(
             new StringSelectMenuOptionBuilder()
               .setLabel(`${meta.name}${qty > 1 ? ` (×${qty})` : ''}`)
               .setValue(id)
-              .setDescription(meta.description.slice(0, 95)),
+              .setDescription(getSelectOptionDescription(id)),
             ITEM_PIXEL_EMOJI[id]
           );
         })
@@ -585,7 +601,7 @@ export function buildBoardComponents(
 }
 
 /**
- * Builds private ephemeral reply payload with crisp pixel art intel card (zero default emojis).
+ * Builds private ephemeral reply payload with crisp intel card.
  */
 export function buildPrivateIntelPayload(intel: PrivateIntel): {
   embeds: EmbedBuilder[];
@@ -607,7 +623,7 @@ export function buildPrivateIntelPayload(intel: PrivateIntel): {
       ? pxText('px_shell_live', '[ĐẠN ĐỎ]')
       : intel.shellType === 'blank'
         ? pxText('px_shell_blank', '[ĐẠN XANH]')
-        : pxText('px_inv', '[ĐẢO CỰC]');
+        : pxText('px_inv', '[ĐẢO ĐẠN]');
 
   const embed = new EmbedBuilder()
     .setColor(color)
@@ -615,7 +631,7 @@ export function buildPrivateIntelPayload(intel: PrivateIntel): {
     .setDescription(
       [
         `${shellBadge} **${intel.summary}**`,
-        '-# Tin nhắn ẩn — chỉ mình bạn thấy, không lộ lên bàn chung.',
+        '-# Đây là tin nhắn riêng nên chỉ mình bạn nhìn thấy, người khác trên bàn sẽ không biết.',
       ].join('\n')
     )
     .setImage(`attachment://${media.filename}`);
@@ -628,7 +644,7 @@ export function buildPrivateIntelPayload(intel: PrivateIntel): {
 }
 
 /**
- * Builds the /coquay bxh enlarged pixel-art Leaderboard attachment (`embeds: []`).
+ * Builds the /coquay bxh Leaderboard attachment (`embeds: []`).
  */
 export function buildLeaderboardPayload(params: {
   entries: PlayerLedgerEntry[];
@@ -648,14 +664,14 @@ export function buildLeaderboardPayload(params: {
 
   const rankSummary =
     params.callerRank.rank > 0
-      ? `Hạng server: **#${params.callerRank.rank}/${params.callerRank.totalPlayers}**  ·  ${badge} **${callerTier.name}** (**${params.callerPoints} RP** · ${params.callerRank.entry?.wins ?? 0}W/${params.callerRank.entry?.losses ?? 0}L)`
-      : `Hạng hiện tại: ${badge} **${callerTier.name}** (**${params.callerPoints} RP**) — Mở bàn Rank (\`±${RANK_STAKE_POINTS} RP\`) để leo bảng ngay!`;
+      ? `Vị trí của bạn: **#${params.callerRank.rank}/${params.callerRank.totalPlayers}**  ·  ${badge} **${callerTier.name}** (**${params.callerPoints} điểm** · ${params.callerRank.entry?.wins ?? 0} thắng / ${params.callerRank.entry?.losses ?? 0} thua)`
+      : `Bậc hiện tại của bạn là ${badge} **${callerTier.name}** (**${params.callerPoints} điểm**). Bạn hãy chơi một trận xếp hạng (±${RANK_STAKE_POINTS} điểm) để lên bảng.`;
 
   return {
     content: [
       `${pxText('px_crown', '[BXH]')} **BẢNG XẾP HẠNG CÒ QUAY SHOTGUN — ${params.serverName.toUpperCase()}**`,
       rankSummary,
-      `-# Mỗi trận Rank cố định cược **±${RANK_STAKE_POINTS} RP** · Dùng \`/coquay rank\` để xem hệ thống 8 bậc hạng Pixel Art!`,
+      `-# Mỗi trận xếp hạng đều đặt **${RANK_STAKE_POINTS} điểm** mỗi người. Bạn có thể dùng \`/coquay rank\` để xem 8 bậc hạng.`,
     ].join('\n'),
     embeds: [],
     files: [file],
@@ -664,7 +680,7 @@ export function buildLeaderboardPayload(params: {
 }
 
 /**
- * Builds the /coquay rank enlarged pixel-art Rank Profile + 8-Tier Ladder Showcase (`embeds: []`).
+ * Builds the /coquay rank Profile + 8-Tier Ladder Showcase (`embeds: []`).
  */
 export function buildRankProfilePayload(params: {
   entry: PlayerLedgerEntry;
@@ -687,13 +703,13 @@ export function buildRankProfilePayload(params: {
   const rankTag =
     params.serverRank.rank > 0
       ? `Hạng #${params.serverRank.rank}/${params.serverRank.totalPlayers}`
-      : 'Chưa xếp hạng';
+      : 'Chưa vào bảng xếp hạng';
 
   return {
     content: [
-      `${badge} **HỒ SƠ RANK CÒ QUAY — ${params.entry.name.toUpperCase()}**`,
-      `Bậc: **${tier.name}** (**${params.entry.points} RP**)  ·  **${params.entry.wins}W / ${params.entry.losses}L**  ·  ${rankTag}`,
-      `-# Luật Rank: Cố định **±${RANK_STAKE_POINTS} RP/trận** (Solo/PvP: thắng +2, thua -2; Multi 3P: +4; Multi 4P: +6 · tối thiểu 0 RP).`,
+      `${badge} **HỒ SƠ XẾP HẠNG — ${params.entry.name.toUpperCase()}**`,
+      `Bậc hiện tại: **${tier.name}** (**${params.entry.points} điểm**)  ·  **${params.entry.wins} thắng / ${params.entry.losses} thua**  ·  ${rankTag}`,
+      `-# Cách tính điểm: mỗi người đặt ${RANK_STAKE_POINTS} điểm mỗi trận. Bàn 2 người thắng cộng 2, thua trừ 2; bàn 3 người thắng cộng 4; bàn 4 người thắng cộng 6 (điểm không giảm xuống dưới 0).`,
     ].join('\n'),
     embeds: [],
     files: [file],

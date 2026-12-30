@@ -55,6 +55,7 @@ import {
 } from './board-payload';
 import { ITEM_PIXEL_EMOJI, pxText, rankPixelEmoji } from './pixel-emojis';
 import { VoiceSfxManager } from './voice-sfx';
+import type { RenderedBoardMedia } from '../render/board-renderer';
 
 interface ActiveSession {
   state: GameState;
@@ -72,7 +73,19 @@ interface ActiveSession {
 
 const SESSION_IDLE_TTL_MS = 20 * 60 * 1000;
 const GIF_BUFFER_MS = 250;
-const MAX_AUDIO_LOCK_WAIT_MS = 7000;
+const MAX_AUDIO_LOCK_WAIT_MS = 8500;
+
+/**
+ * Estimates Discord client GIF startup latency (Gateway MESSAGE_CREATE + CDN fetch + first-frame decode)
+ * relative to near-instant (~50ms) Discord Voice UDP playback, so SFX/TTS lands tightly on the visual frame.
+ */
+function computeClientGifLeadMs(
+  media?: Pick<RenderedBoardMedia, 'isAnimated' | 'buffer'>
+): number {
+  if (!media || !media.isAnimated) return 0;
+  const kb = media.buffer.length / 1024;
+  return Math.min(850, Math.round(420 + kb * 0.55));
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -183,29 +196,56 @@ export class GameSessionManager {
 
   private triggerSyncedAudio(
     state: GameState,
-    res: Pick<ActionResult, 'soundEffect' | 'soundDelayMs' | 'ttsNarration' | 'voiceCue'>
+    res: Pick<ActionResult, 'soundEffect' | 'soundDelayMs' | 'ttsNarration' | 'voiceCue'>,
+    media?: RenderedBoardMedia
   ): void {
     if (!state.guildId) return;
+    const clientLeadMs = computeClientGifLeadMs(media);
+    const isReloadCutscene =
+      res.soundEffect === 'reload' &&
+      (state.lastVisual.kind === 'reload' || state.lastVisual.kind === 'round_clear');
+
+    if (isReloadCutscene) {
+      // Reload & Round Clear GIFs show Item Deal + Shell Tray + Shuffle BEFORE Stage 3 shotgun rack:
+      // speak opening narration right as the GIF appears, and fire reload.ogg right on Stage 3 rack!
+      const rackOffsetMs = media?.sfxSyncOffsetMs ?? res.soundDelayMs ?? 0;
+      this.voice.scheduleSyncedAudio(state.guildId, {
+        matchId: state.matchId,
+        sfx: res.soundEffect,
+        delayMs: rackOffsetMs + clientLeadMs,
+        voiceDelayMs: clientLeadMs + 150,
+        tts: res.ttsNarration,
+        voiceCue: res.voiceCue,
+      });
+      return;
+    }
+
+    const baseOffsetMs = res.soundEffect
+      ? (media?.sfxSyncOffsetMs ?? res.soundDelayMs ?? 0)
+      : (res.soundDelayMs ?? (media?.isAnimated ? 250 : 0));
+
     this.voice.scheduleSyncedAudio(state.guildId, {
       matchId: state.matchId,
       sfx: res.soundEffect,
-      delayMs: res.soundDelayMs ?? 0,
+      delayMs: baseOffsetMs + clientLeadMs,
       tts: res.ttsNarration,
       voiceCue: res.voiceCue,
     });
   }
 
   /**
-   * Waits until BOTH the play-once GIF finishes its full cycle AND any queued voice SFX/TTS finishes!
+   * Waits until BOTH the play-once GIF finishes its full cycle on the user's client AND any queued voice SFX/TTS finishes!
    */
   private async waitForGifAndVoice(
     state: GameState,
-    gifDurationMs: number
+    media: RenderedBoardMedia
   ): Promise<void> {
-    const minWait = gifDurationMs > 0 ? gifDurationMs + GIF_BUFFER_MS : 600;
+    const leadMs = computeClientGifLeadMs(media);
+    const minWait = media.durationMs > 0 ? media.durationMs + leadMs + GIF_BUFFER_MS : 600;
+    const maxAudioWait = Math.max(MAX_AUDIO_LOCK_WAIT_MS, minWait + 2500);
     await Promise.all([
       sleep(minWait),
-      this.voice.waitUntilQuiet(state.guildId, MAX_AUDIO_LOCK_WAIT_MS),
+      this.voice.waitUntilQuiet(state.guildId, maxAudioWait),
     ]);
   }
 
@@ -347,12 +387,12 @@ export class GameSessionManager {
   private async completeActionLifecycle(
     session: ActiveSession,
     res: ActionResult,
-    gifDurationMs: number
+    initialMedia: RenderedBoardMedia
   ): Promise<void> {
     const { state } = session;
 
     // 1) Wait for the first GIF + TTS to finish completely BEFORE transitioning!
-    await this.waitForGifAndVoice(state, gifDurationMs);
+    await this.waitForGifAndVoice(state, initialMedia);
 
     // 2) Handle queued two-stage transition (`finish_match`, `round_break`, `reload_rack`)
     if (res.hasPendingTransition && state.pendingTransition && session.boardMessage) {
@@ -364,7 +404,7 @@ export class GameSessionManager {
           this.voice.prefetchTts(state.guildId, transRes.ttsNarration, state.matchId, transRes.voiceCue);
           const { payload, media } = this.buildPayloadWithMeta(state, false);
           await this.replaceBoardMessage(session, payload, media.isAnimated);
-          this.triggerSyncedAudio(state, transRes);
+          this.triggerSyncedAudio(state, transRes, media);
           await this.voice.waitUntilQuiet(state.guildId, MAX_AUDIO_LOCK_WAIT_MS);
           this.voice.clearMatchVoices(state.matchId);
           return;
@@ -374,7 +414,7 @@ export class GameSessionManager {
           this.voice.prefetchTts(state.guildId, transRes.ttsNarration, state.matchId, transRes.voiceCue);
           const { payload, media } = this.buildPayloadWithMeta(state, false);
           await this.replaceBoardMessage(session, payload, media.isAnimated);
-          this.triggerSyncedAudio(state, transRes);
+          this.triggerSyncedAudio(state, transRes, media);
           // Stay calmly on Between-Rounds screen until players click [Sẵn Sàng Hiệp X]!
           return;
         }
@@ -384,8 +424,8 @@ export class GameSessionManager {
         const { payload, media } = this.buildPayloadWithMeta(state, true);
         const ok = await this.replaceBoardMessage(session, payload, media.isAnimated);
         if (!ok) return;
-        this.triggerSyncedAudio(state, transRes);
-        await this.waitForGifAndVoice(state, media.durationMs);
+        this.triggerSyncedAudio(state, transRes, media);
+        await this.waitForGifAndVoice(state, media);
       }
     }
 
@@ -437,7 +477,7 @@ export class GameSessionManager {
     if (existing && existing.state.phase !== 'finished') {
       await interaction.reply({
         content:
-          'Kênh này đang có một bàn Cò Quay Shotgun hoạt động rồi! Hãy chơi tiếp trên bàn đó hoặc dùng `/coquay dong` để dọn bàn.',
+          'Kênh này đang có một bàn Cò Quay Shotgun hoạt động rồi. Bạn hãy chơi tiếp trên bàn đó hoặc dùng lệnh `/coquay dong` để đóng bàn cũ trước khi mở bàn mới.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -469,14 +509,16 @@ export class GameSessionManager {
       if (oppUser) {
         if (oppUser.bot) {
           await interaction.reply({
-            content: 'Không thách đấu bot khác được! Dùng `/coquay solo` để đấu với Chủ Sòng.',
+            content:
+              'Bạn không thể mời bot khác vào bàn đấu tay đôi. Nếu muốn đấu với máy, bạn hãy dùng lệnh `/coquay solo`.',
             flags: MessageFlags.Ephemeral,
           });
           return;
         }
         if (oppUser.id === interaction.user.id) {
           await interaction.reply({
-            content: 'Muốn solo thì dùng `/coquay solo`, đừng tự thách đấu PvP với chính mình!',
+            content:
+              'Bạn không thể tự thách đấu chính mình được. Hãy chọn một người bạn khác hoặc dùng `/coquay solo` để đấu với Chủ Sòng.',
             flags: MessageFlags.Ephemeral,
           });
           return;
@@ -526,7 +568,7 @@ export class GameSessionManager {
         delayMs: 0,
         voiceCue: {
           clipId: 'lobby_open',
-          fallbackText: 'Phòng chờ Cò Quay Shotgun đã mở! Mọi người nhập tên và bấm sẵn sàng nhé.',
+          fallbackText: 'Phòng chờ đã mở rồi. Mọi người bấm nhập tên và sẵn sàng để bắt đầu nhé.',
         },
       });
     }
@@ -588,7 +630,8 @@ export class GameSessionManager {
   ): Promise<void> {
     if (!interaction.guildId) {
       await interaction.reply({
-        content: 'Tính năng Voice SFX & Thuyết minh chỉ dùng được trong server Discord.',
+        content:
+          'Tính năng tiếng súng và giọng đọc chỉ dùng được trong server Discord, không dùng được ở tin nhắn riêng.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -602,7 +645,8 @@ export class GameSessionManager {
       getPlayerSeatById(activeSession.state, interaction.user.id) === null
     ) {
       await interaction.reply({
-        content: 'Bàn này đang có người chơi khác thi đấu — bạn không thể đổi Voice của họ!',
+        content:
+          'Bàn này đang có người khác chơi nên bạn không thể bật hay tắt giọng đọc giúp họ. Hãy chờ ván đấu kết thúc nhé.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -614,7 +658,7 @@ export class GameSessionManager {
         await this.unlockControlsInPlace(activeSession);
       }
       await interaction.reply({
-        content: `${pxText('px_voice', '[VOICE]')} Bot đã rời kênh Voice.`,
+        content: `${pxText('px_voice', '[THOẠI]')} Bot đã rời khỏi kênh thoại. Khi nào muốn nghe lại, bạn chỉ cần dùng \`/coquay voice\` hoặc bấm nút Bật Giọng Đọc.`,
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -623,7 +667,8 @@ export class GameSessionManager {
     const vc = getMemberVoiceChannel(interaction.member);
     if (!vc) {
       await interaction.reply({
-        content: 'Bạn hãy vào một kênh Voice trước rồi bấm lại để bot phát tiếng súng + thuyết minh!',
+        content:
+          'Bạn chưa vào kênh thoại nào cả. Hãy vào một kênh thoại trước rồi bấm lại để bot phát tiếng súng và giọng đọc.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -632,7 +677,10 @@ export class GameSessionManager {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const joined = await this.voice.joinChannel(vc);
     if (!joined.ok) {
-      await interaction.editReply(joined.error ?? 'Không thể kết nối Voice.');
+      await interaction.editReply(
+        joined.error ??
+          'Bot không kết nối được vào kênh thoại. Bạn hãy kiểm tra quyền Kết nối và Nói của bot rồi thử lại.'
+      );
       return;
     }
 
@@ -651,14 +699,14 @@ export class GameSessionManager {
       delayMs: 80,
       voiceCue: {
         clipId: 'voice_connected',
-        fallbackText: 'Đã bật âm thanh và bình luận Cò Quay!',
+        fallbackText: 'Bot đã vào kênh thoại rồi, tiếng súng và giọng đọc đã sẵn sàng.',
       },
     });
     if (activeSession?.boardMessage) {
       await this.unlockControlsInPlace(activeSession);
     }
     await interaction.editReply(
-      `${pxText('px_voice', '[VOICE]')} Đã vào kênh **${vc.name}** — tiếng súng đồng bộ GIF và giọng bình luận 0ms đã bật!`
+      `${pxText('px_voice', '[THOẠI]')} Bot đã vào kênh **${vc.name}**. Từ giờ tiếng súng và giọng đọc sẽ tự chạy theo từng lượt trên bàn.`
     );
   }
 
@@ -666,7 +714,8 @@ export class GameSessionManager {
     const session = this.sessionsByChannel.get(interaction.channelId);
     if (!session) {
       await interaction.reply({
-        content: 'Không có bàn Cò Quay Shotgun nào đang mở trong kênh này.',
+        content:
+          'Kênh này hiện không có bàn Cò Quay Shotgun nào đang mở. Nếu muốn chơi, bạn hãy dùng `/coquay solo`, `/coquay pvp` hoặc `/coquay multi`.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -678,7 +727,8 @@ export class GameSessionManager {
     );
     if (!isParticipant && !isAdmin && session.state.phase !== 'finished') {
       await interaction.reply({
-        content: 'Chỉ người đang chơi trong bàn hoặc quản trị kênh mới có quyền dẹp bàn!',
+        content:
+          'Chỉ người đang ngồi trong bàn hoặc quản trị viên kênh mới đóng được bàn này. Bạn hãy chờ họ chơi xong nhé.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -688,7 +738,7 @@ export class GameSessionManager {
       try {
         await session.boardMessage.edit({
           components: [],
-          content: '_Bàn Cò Quay Shotgun đã đóng._',
+          content: '_Bàn Cò Quay Shotgun trong kênh này đã được đóng._',
         });
       } catch {
         // Ignore if message was already deleted
@@ -697,7 +747,7 @@ export class GameSessionManager {
 
     this.deleteSession(interaction.channelId);
     await interaction.reply({
-      content: 'Đã dọn sạch bàn Cò Quay Shotgun trong kênh này.',
+      content: 'Bot đã đóng bàn Cò Quay Shotgun trong kênh này. Bạn có thể mở bàn mới bất cứ lúc nào.',
       flags: MessageFlags.Ephemeral,
     });
   }
@@ -719,8 +769,8 @@ export class GameSessionManager {
             allowed: false,
             reason:
               action === 'cancel'
-                ? 'Chỉ chủ bàn mới hủy phòng chờ được.'
-                : 'Chỉ chủ bàn mới bấm Bắt Đầu Ngay được.',
+                ? `Chỉ chủ bàn (${state.players[0].name}) mới hủy được phòng chờ này.`
+                : `Chỉ chủ bàn (${state.players[0].name}) mới bấm Bắt Đầu Ngay được.`,
           };
         }
         return { allowed: true };
@@ -731,14 +781,14 @@ export class GameSessionManager {
         if (state.mode === 'dealer') {
           return {
             allowed: false,
-            reason: `Bàn solo này là của ${state.players[0].name} đấu với Chủ Sòng!`,
+            reason: `Bàn này là bàn đấu riêng của ${state.players[0].name} với Chủ Sòng. Bạn hãy chờ họ chơi xong hoặc sang kênh khác mở bàn mới nhé.`,
           };
         }
         const hasOpenSeat = state.players.some((p) => !p.id);
         if (!hasOpenSeat) {
           return {
             allowed: false,
-            reason: 'Bàn đã đủ người ngồi rồi!',
+            reason: 'Bàn này đã đủ người ngồi rồi. Bạn hãy chờ ván sau hoặc mở bàn mới ở kênh khác nhé.',
           };
         }
         return { allowed: true };
@@ -746,7 +796,10 @@ export class GameSessionManager {
 
       if (action === 'unready') {
         if (seat === null) {
-          return { allowed: false, reason: 'Bạn chưa ngồi trong bàn này.' };
+          return {
+            allowed: false,
+            reason: 'Bạn chưa ngồi vào bàn này nên không cần bỏ sẵn sàng.',
+          };
         }
         return { allowed: true };
       }
@@ -754,7 +807,7 @@ export class GameSessionManager {
       if (seat === null) {
         return {
           allowed: false,
-          reason: 'Bấm [Nhập Tên & Sẵn Sàng] để tham gia bàn này trước!',
+          reason: 'Bạn chưa vào bàn này. Hãy bấm nút Nhập Tên & Sẵn Sàng để ngồi vào bàn trước.',
         };
       }
       return { allowed: true };
@@ -766,7 +819,7 @@ export class GameSessionManager {
       return {
         allowed: false,
         reason:
-          'Bàn này đang có người chơi khác thi đấu — bạn không thể thao tác vào bàn của họ!',
+          'Bàn này đang có người khác thi đấu nên bạn không thể bấm nút trên bàn của họ. Hãy chờ họ chơi xong nhé.',
       };
     }
     return { allowed: true };
@@ -779,7 +832,7 @@ export class GameSessionManager {
     const session = this.sessionsByMatchId.get(parsed.matchId);
     if (!session) {
       await interaction.reply({
-        content: 'Bàn này đã hết hạn hoặc bị đóng. Dùng `/coquay` để mở bàn mới!',
+        content: 'Bàn chơi này đã hết hạn hoặc bị đóng mất rồi. Bạn hãy dùng lệnh `/coquay` để mở bàn mới nhé.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -790,7 +843,7 @@ export class GameSessionManager {
     const auth = this.isAuthorizedOnBoard(state, userId, 'ready_modal');
     if (!auth.allowed) {
       await interaction.reply({
-        content: auth.reason ?? 'Bạn không thể đăng ký vào bàn này!',
+        content: auth.reason ?? 'Bạn chưa thể tham gia bàn chơi này lúc này.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -798,7 +851,7 @@ export class GameSessionManager {
 
     if (session.busy) {
       await interaction.reply({
-        content: 'Bàn đang xử lý, đợi 1 giây rồi bấm lại nhé!',
+        content: 'Bàn đang xử lý lượt vừa rồi. Bạn đợi một giây rồi bấm lại nhé.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -815,7 +868,7 @@ export class GameSessionManager {
       });
       if (!res.ok) {
         await interaction.reply({
-          content: res.error ?? 'Không thể xác nhận sẵn sàng.',
+          content: res.error ?? 'Bot chưa thể xác nhận sẵn sàng cho bạn lúc này. Hãy thử bấm lại nhé.',
           flags: MessageFlags.Ephemeral,
         });
         return;
@@ -853,10 +906,10 @@ export class GameSessionManager {
         await interaction.deleteReply().catch(() => {});
       }
 
-      this.triggerSyncedAudio(state, res);
+      this.triggerSyncedAudio(state, res, media);
 
       if (matchJustStarted) {
-        await this.completeActionLifecycle(session, res, media.durationMs);
+        await this.completeActionLifecycle(session, res, media);
       }
     } finally {
       session.busy = false;
@@ -872,7 +925,7 @@ export class GameSessionManager {
     const session = this.sessionsByMatchId.get(parsed.matchId);
     if (!session) {
       await interaction.reply({
-        content: 'Bàn này đã hết hạn hoặc bị đóng. Dùng `/coquay` để mở bàn mới!',
+        content: 'Bàn chơi này đã hết hạn hoặc bị đóng mất rồi. Bạn hãy dùng lệnh `/coquay` để mở bàn mới nhé.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -885,7 +938,7 @@ export class GameSessionManager {
     const auth = this.isAuthorizedOnBoard(state, userId, parsed.action);
     if (!auth.allowed) {
       await interaction.reply({
-        content: auth.reason ?? 'Bạn không phải người chơi trong bàn này!',
+        content: auth.reason ?? 'Bạn không ngồi trong bàn này nên không thể bấm nút ở đây.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -893,7 +946,7 @@ export class GameSessionManager {
 
     if (session.busy && parsed.action !== 'bag_info') {
       await interaction.reply({
-        content: 'Đợi hoạt ảnh GIF và giọng bình luận chạy xong lượt này đã nào!',
+        content: 'Lượt vừa rồi vẫn đang chạy hình ảnh và giọng đọc. Bạn đợi một lát cho chạy xong rồi bấm lại nhé.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -922,7 +975,7 @@ export class GameSessionManager {
         const res = startMultiMatchNow(state, userId);
         if (!res.ok) {
           await interaction.reply({
-            content: res.error ?? 'Chưa thể bắt đầu.',
+            content: res.error ?? 'Chưa thể bắt đầu bàn lúc này. Hãy chờ ít nhất 2 người sẵn sàng.',
             flags: MessageFlags.Ephemeral,
           });
           return;
@@ -937,8 +990,8 @@ export class GameSessionManager {
         this.voice.prefetchTts(state.guildId, res.ttsNarration, state.matchId, res.voiceCue);
         const { payload, media } = this.buildPayloadWithMeta(state, true);
         await this.replaceBoardMessage(session, payload, media.isAnimated);
-        this.triggerSyncedAudio(state, res);
-        await this.completeActionLifecycle(session, res, media.durationMs);
+        this.triggerSyncedAudio(state, res, media);
+        await this.completeActionLifecycle(session, res, media);
       } finally {
         session.busy = false;
       }
@@ -952,7 +1005,7 @@ export class GameSessionManager {
         const res = togglePlayerUnready(state, userId);
         if (!res.ok) {
           await interaction.reply({
-            content: res.error ?? 'Không thể bỏ sẵn sàng.',
+            content: res.error ?? 'Không thể bỏ sẵn sàng lúc này.',
             flags: MessageFlags.Ephemeral,
           });
           return;
@@ -973,7 +1026,7 @@ export class GameSessionManager {
         const res = setPlayerReadyForNextRound(state, userId);
         if (!res.ok) {
           await interaction.reply({
-            content: res.error ?? 'Không thể sẵn sàng lúc này.',
+            content: res.error ?? 'Chưa thể xác nhận sẵn sàng cho hiệp tiếp theo.',
             flags: MessageFlags.Ephemeral,
           });
           return;
@@ -989,8 +1042,8 @@ export class GameSessionManager {
         await this.replaceBoardMessage(session, payload, media.isAnimated);
 
         if (startedNextRound) {
-          this.triggerSyncedAudio(state, res);
-          await this.completeActionLifecycle(session, res, media.durationMs);
+          this.triggerSyncedAudio(state, res, media);
+          await this.completeActionLifecycle(session, res, media);
         }
       } finally {
         session.busy = false;
@@ -1014,7 +1067,7 @@ export class GameSessionManager {
     if (parsed.action === 'cancel') {
       this.deleteSession(state.channelId);
       await interaction.update({
-        content: '_Chủ bàn đã dẹp súng, hủy phòng chờ._',
+        content: '_Chủ bàn đã hủy phòng chờ này._',
         embeds: [],
         files: [],
         attachments: [],
@@ -1079,7 +1132,7 @@ export class GameSessionManager {
             delayMs: 0,
             voiceCue: {
               clipId: 'lobby_open',
-              fallbackText: 'Mở kèo tái đấu! Mọi người bấm nhập tên và sẵn sàng để nạp đạn ván mới.',
+              fallbackText: 'Bàn tái đấu đã mở rồi. Mọi người bấm nhập tên và sẵn sàng để chơi ván mới nhé.',
             },
           });
         }
@@ -1106,7 +1159,7 @@ export class GameSessionManager {
           state.pendingTransition = undefined;
           state.feed = pushFeed(
             state.feed,
-            `[XIN THUA] ${quitter.name} giơ cờ trắng — ${state.players[winSeat].name} thắng áp đảo!`
+            `${quitter.name} xin thua. ${state.players[winSeat].name} thắng luôn trận này.`
           );
           state.lastVisual = {
             kind: 'victory',
@@ -1116,19 +1169,19 @@ export class GameSessionManager {
           };
           await interaction.deferUpdate();
           this.settleIfFinished(state);
-          const tts = `${quitter.name} đã xin thua! ${state.players[winSeat].name} giành chiến thắng chung cuộc.`;
+          const tts = `${quitter.name} đã xin thua. ${state.players[winSeat].name} thắng chung cuộc bàn này.`;
           const voiceCue = { matchSentenceKey: `win:${winSeat}`, fallbackText: tts };
           this.voice.prefetchTts(state.guildId, tts, state.matchId, voiceCue);
           const finRender = this.buildPayloadWithMeta(state, false);
           await this.replaceBoardMessage(session, finRender.payload, finRender.media.isAnimated);
-          this.triggerSyncedAudio(state, { ttsNarration: tts, voiceCue });
+          this.triggerSyncedAudio(state, { ttsNarration: tts, voiceCue }, finRender.media);
           await this.voice.waitUntilQuiet(state.guildId, MAX_AUDIO_LOCK_WAIT_MS);
           this.voice.clearMatchVoices(state.matchId);
         } else {
           await interaction.deferUpdate();
           state.feed = pushFeed(
             state.feed,
-            `[BỎ CUỘC] ${quitter.name} rút lui! Còn ${alive.length} người tiếp tục chiến đấu.`
+            `${quitter.name} xin rút lui khỏi bàn. Còn ${alive.length} người tiếp tục chơi.`
           );
           if (state.currentTurn === seat) {
             state.currentTurn = getOpponentSeat(seat, state);
@@ -1150,7 +1203,11 @@ export class GameSessionManager {
     // 10) Cancel Adrenaline sub-menu
     if (parsed.action === 'cancel_adrenaline') {
       if (getPlayerSeatById(state, userId) !== state.currentTurn) {
-        await interaction.reply({ content: 'Chưa tới lượt bạn!', flags: MessageFlags.Ephemeral });
+        const turnName = state.players[state.currentTurn]?.name ?? 'đối thủ';
+        await interaction.reply({
+          content: `Chưa tới lượt của bạn. Hãy chờ ${turnName} xử lý xong rồi bấm lại.`,
+          flags: MessageFlags.Ephemeral,
+        });
         return;
       }
       state.pendingAdrenaline = false;
@@ -1181,7 +1238,7 @@ export class GameSessionManager {
         const res = shootShotgun(state, userId, target);
         if (!res.ok) {
           await interaction.reply({
-            content: res.error ?? 'Không thể bắn.',
+            content: res.error ?? 'Hiện bạn chưa thể bắn được. Hãy kiểm tra lại lượt trên bàn rồi thử lại.',
             flags: MessageFlags.Ephemeral,
           });
           return;
@@ -1201,11 +1258,11 @@ export class GameSessionManager {
         const { payload, media } = this.buildPayloadWithMeta(state, shouldLock);
         await this.replaceBoardMessage(session, payload, media.isAnimated);
 
-        // Fire synced SFX right on muzzle flash frame (540ms) + zero-lag voice!
-        this.triggerSyncedAudio(state, res);
+        // Fire SFX synced to Frame 36 muzzle flash / dry click + Discord client GIF startup lead!
+        this.triggerSyncedAudio(state, res, media);
 
         if (shouldLock) {
-          await this.completeActionLifecycle(session, res, media.durationMs);
+          await this.completeActionLifecycle(session, res, media);
         }
       } finally {
         session.busy = false;
@@ -1240,7 +1297,7 @@ export class GameSessionManager {
 
         if (!res.ok) {
           await interaction.reply({
-            content: res.error ?? 'Không thể dùng món này.',
+            content: res.error ?? 'Bạn chưa thể dùng món đồ này lúc này. Hãy kiểm tra lại điều kiện trên bàn.',
             flags: MessageFlags.Ephemeral,
           });
           return;
@@ -1265,22 +1322,22 @@ export class GameSessionManager {
         this.settleIfFinished(state);
         this.voice.prefetchTts(state.guildId, res.ttsNarration, state.matchId, res.voiceCue);
 
-        // Deliver private ephemeral intel card BEFORE mounting the play-once item GIF
-        // so Discord never reflows/restarts the GIF when an ephemeral message appears below it!
-        if (res.privateIntel) {
-          await this.deliverPrivateIntel(session, interaction, res.privateIntel).catch((err) => {
-            console.warn('[intel] Failed delivering private intel card:', err);
-          });
-        }
-
         const shouldLock = state.phase === 'playing';
         const { payload, media } = this.buildPayloadWithMeta(state, shouldLock);
         await this.replaceBoardMessage(session, payload, media.isAnimated);
 
-        this.triggerSyncedAudio(state, res);
+        this.triggerSyncedAudio(state, res, media);
 
         if (shouldLock) {
-          await this.completeActionLifecycle(session, res, media.durationMs);
+          await this.completeActionLifecycle(session, res, media);
+        }
+
+        // Deliver private ephemeral intel card AFTER the final unlocked board message lands
+        // so it ALWAYS appears right at the bottom beneath the active board (zero scrolling up, zero GIF reflow)!
+        if (res.privateIntel) {
+          await this.deliverPrivateIntel(session, interaction, res.privateIntel).catch((err) => {
+            console.warn('[intel] Failed delivering private intel card:', err);
+          });
         }
       } finally {
         session.busy = false;
@@ -1295,7 +1352,8 @@ export class GameSessionManager {
     const { state } = session;
     if (!state.guildId) {
       await interaction.reply({
-        content: 'Voice SFX & TTS chỉ hoạt động trong server Discord.',
+        content:
+          'Tính năng tiếng súng và giọng đọc chỉ dùng được trong server Discord, không dùng được ở tin nhắn riêng.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -1315,7 +1373,8 @@ export class GameSessionManager {
     const vc = getMemberVoiceChannel(interaction.member);
     if (!vc) {
       await interaction.reply({
-        content: 'Hãy vào một kênh Voice trước rồi bấm lại nút Voice + TTS!',
+        content:
+          'Bạn chưa vào kênh thoại nào cả. Hãy vào một kênh thoại trước rồi bấm lại nút Bật Giọng Đọc nhé.',
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -1327,7 +1386,9 @@ export class GameSessionManager {
       const joined = await this.voice.joinChannel(vc);
       if (!joined.ok) {
         await interaction.followUp({
-          content: joined.error ?? 'Không vào được kênh Voice.',
+          content:
+            joined.error ??
+            'Bot không vào được kênh thoại của bạn. Hãy kiểm tra quyền Kết nối và Nói của bot rồi thử lại.',
           flags: MessageFlags.Ephemeral,
         });
         return;
@@ -1351,7 +1412,7 @@ export class GameSessionManager {
         delayMs: 80,
         voiceCue: {
           clipId: 'voice_connected',
-          fallbackText: 'Đã bật âm thanh và bình luận Cò Quay!',
+          fallbackText: 'Bot đã vào kênh thoại rồi, tiếng súng và giọng đọc đã sẵn sàng.',
         },
       });
     } finally {
@@ -1442,10 +1503,10 @@ export class GameSessionManager {
       const sentOk = await this.replaceBoardMessage(session, payload, media.isAnimated);
       if (!sentOk) break;
 
-      this.triggerSyncedAudio(state, res);
+      this.triggerSyncedAudio(state, res, media);
 
       // Wait for Dealer's GIF (including lethal shot!) + Voice to finish completely!
-      await this.waitForGifAndVoice(state, media.durationMs);
+      await this.waitForGifAndVoice(state, media);
 
       // Play queued transition (`finish_match`, `round_break`, or `reload_rack`)!
       if (res.hasPendingTransition && state.pendingTransition) {
@@ -1462,7 +1523,7 @@ export class GameSessionManager {
             );
             const finRender = this.buildPayloadWithMeta(state, false);
             await this.replaceBoardMessage(session, finRender.payload, finRender.media.isAnimated);
-            this.triggerSyncedAudio(state, transRes);
+            this.triggerSyncedAudio(state, transRes, finRender.media);
             await this.voice.waitUntilQuiet(state.guildId, MAX_AUDIO_LOCK_WAIT_MS);
             this.voice.clearMatchVoices(state.matchId);
             return;
@@ -1477,7 +1538,7 @@ export class GameSessionManager {
             );
             const brkRender = this.buildPayloadWithMeta(state, false);
             await this.replaceBoardMessage(session, brkRender.payload, brkRender.media.isAnimated);
-            this.triggerSyncedAudio(state, transRes);
+            this.triggerSyncedAudio(state, transRes, brkRender.media);
             return;
           }
 
@@ -1495,8 +1556,8 @@ export class GameSessionManager {
             transRender.media.isAnimated
           );
           if (!reloadOk) break;
-          this.triggerSyncedAudio(state, transRes);
-          await this.waitForGifAndVoice(state, transRender.media.durationMs);
+          this.triggerSyncedAudio(state, transRes, transRender.media);
+          await this.waitForGifAndVoice(state, transRender.media);
         }
       }
     }
@@ -1520,21 +1581,21 @@ export class GameSessionManager {
                 `${pxText(ITEM_PIXEL_EMOJI[id], '•')} **${ITEM_CATALOG[id].name}** — ${ITEM_CATALOG[id].description}`
             )
             .join('\n')
-        : '_Bạn chưa có món đồ nào trên bàn._';
+        : '_Bạn chưa có món đồ nào trên bàn. Đợi lượt nạp băng đạn mới để được phát thêm đồ nhé._';
 
     const embed = new EmbedBuilder()
       .setColor(0x39ff14)
-      .setTitle('TÚI ĐỒ CỦA BẠN & LUẬT NHANH')
+      .setTitle('ĐỒ TRÊN BÀN CỦA BẠN & NHẮC LUẬT')
       .setDescription(
         [
-          '**Vật phẩm hiện có:**',
+          '**Những món đồ bạn đang giữ:**',
           itemsList,
           '',
-          '**Nhắc nhanh:**',
-          `${pxText('px_shell_live', '[ĐỎ]')} **Đạn Đỏ** = nổ thật (-1 tim, hoặc -2 tim nếu đã cưa nòng) và **đổi lượt**.`,
-          `${pxText('px_shell_blank', '[XANH]')} **Đạn Xanh** = tự bắn **MÌNH** thì **GIỮ LƯỢT**, bắn **ĐỐI THỦ** thì **MẤT LƯỢT**!`,
-          `${pxText('px_shell_unk', '[ĐẾM]')} **Tự Đếm Đạn**: Không ghi sẵn số Đỏ/Xanh — hãy tập trung nhìn khay lúc nạp đạn!`,
-          `${pxText('px_alert', '[SINH TỬ]')} **Cắt Dây**: Khi xuống ngưỡng sinh tử, không thể hồi máu nữa.`,
+          '**Nhắc nhanh luật chơi:**',
+          `${pxText('px_shell_live', '[ĐẠN ĐỎ]')} **Đạn đỏ** sẽ nổ thật, làm người trúng mất 1 tim (hoặc 2 tim nếu đã dùng Cưa Sắt) rồi chuyển lượt sang người khác.`,
+          `${pxText('px_shell_blank', '[ĐẠN XANH]')} **Đạn xanh** không gây sát thương. Nếu bạn tự bắn mình trúng đạn xanh thì được giữ lượt bắn tiếp; còn nếu bắn đối thủ trúng đạn xanh thì bạn mất lượt.`,
+          `${pxText('px_shell_unk', '[BĂNG ĐẠN]')} **Tự nhớ số đạn:** Trên bàn không ghi sẵn bao nhiêu viên đỏ hay xanh. Bạn hãy để ý khay đạn lúc mới nạp để tự tính toán.`,
+          `${pxText('px_alert', '[KHÓA MÁU]')} **Khóa Máu:** Khi tim giảm xuống quá thấp ở hiệp quyết định, bạn sẽ bị Khóa Máu và không thể hồi tim bằng Thuốc Lá hay Thuốc Hết Hạn được nữa.`,
         ].join('\n')
       );
 
@@ -1554,33 +1615,34 @@ export class GameSessionManager {
       const next = getRankTierById(tier.id + 1);
       const range =
         tier.id === RANK_TIERS.length
-          ? `${tier.minPoints}+ RP`
-          : `${tier.minPoints}–${next.minPoints - 1} RP`;
-      return `${pxText(rankPixelEmoji(tier.id), `[R${tier.id}]`)} **${tier.name}** (${range})`;
+          ? `${tier.minPoints}+ điểm`
+          : `${tier.minPoints}–${next.minPoints - 1} điểm`;
+      return `${pxText(rankPixelEmoji(tier.id), `[Bậc ${tier.id}]`)} **${tier.name}** (${range})`;
     }).join('  ·  ');
 
     return new EmbedBuilder()
       .setColor(0x39ff14)
-      .setTitle('LUẬT CHƠI CÒ QUAY SHOTGUN')
+      .setTitle('HƯỚNG DẪN CHƠI CÒ QUAY SHOTGUN')
       .setDescription(
         [
-          'Đấu trí sinh tồn trên **1 bàn chơi phóng to duy nhất** — Hỗ trợ **Solo**, **1v1 PvP**, **Multiplayer 2–4 người**, **Đấu 1 Hiệp / 3 Hiệp** & **Hệ Thống Rank 8 Bậc Pixel Art**!',
+          'Bạn có thể chơi một mình với Chủ Sòng, đấu tay đôi 2 người, hoặc mở bàn từ 2 đến 4 người ngay trên một bảng hình ảnh duy nhất.',
           '',
-          `${pxText('px_alert', '[MẸO GIF]')} **Để GIF tự chạy mượt không cần rê chuột:** Vào **Cài đặt Discord → Trợ năng (Accessibility) → Bật "Tự động phát ảnh GIF khi mở Discord"**.`,
+          `${pxText('px_alert', '[MẸO]')} **Bật tự chạy ảnh động:** Bạn hãy vào **Cài đặt Discord → Trợ năng → bật mục "Tự động phát ảnh GIF khi mở Discord"** để cảnh nạp đạn và bắn súng tự chạy mượt mà không cần rê chuột vào ảnh.`,
           '',
-          '**1. Chế độ chơi & Hệ thống Rank (±2 RP cố định):**',
-          `${pxText('px_join', '[CHƠI]')} \`/coquay solo\`, \`/coquay pvp\`, \`/coquay multi\` (chọn \`rank: True/False\`, \`so_hiep: 1 hoặc 3\`).`,
-          `${pxText('px_crown', '[RANK]')} Mỗi trận Rank cố định **±${RANK_STAKE_POINTS} RP** mỗi người (Solo/PvP: thắng +2, thua -2; Multi 3P: +4; Multi 4P: +6; sàn 0 RP).`,
-          `${pxText('px_rank_8', '[HẠNG]')} Xem huy hiệu & tiến độ bằng \`/coquay rank\`, xem Top Server bằng \`/coquay bxh\`.`,
-          `-# 8 Bậc Hạng: ${rankLines}`,
+          '**1. Cách mở bàn và tính điểm xếp hạng:**',
+          `${pxText('px_join', '[LỆNH]')} Dùng \`/coquay solo\` để đấu với Chủ Sòng, \`/coquay pvp\` để đấu 2 người, hoặc \`/coquay multi\` để mở bàn 2–4 người. Bạn có thể chọn chơi 1 hiệp nhanh hoặc 3 hiệp thắng 2.`,
+          `${pxText('px_crown', '[ĐIỂM]')} Khi bật đấu xếp hạng, mỗi người đặt **${RANK_STAKE_POINTS} điểm** mỗi trận. Bàn 2 người thắng cộng 2 điểm, thua trừ 2 điểm; bàn 3 người thắng cộng 4 điểm; bàn 4 người thắng cộng 6 điểm. Điểm thấp nhất là 0 điểm.`,
+          `${pxText('px_rank_8', '[HẠNG]')} Dùng \`/coquay rank\` để xem hồ sơ và bậc hạng của bạn, dùng \`/coquay bxh\` để xem 10 người cao điểm nhất server.`,
+          `-# 8 bậc hạng: ${rankLines}`,
           '',
-          '**2. Luật Cò Quay & Voice Neural:**',
-          `${pxText('px_shell_blank', '[XANH]')} **Đạn Xanh:** Tự bắn **MÌNH** trúng đạn xanh = **GIỮ LƯỢT bắn tiếp**; bắn **ĐỐI THỦ** trúng đạn xanh = **ĐỔI LƯỢT**!`,
-          `${pxText('px_shell_live', '[ĐỎ]')} **Đạn Đỏ:** Gây sát thương (-1 hoặc -2 tim nếu cưa nòng) và **đổi lượt** (trừ khi đối thủ bị **Còng Tay**).`,
-          `${pxText('px_shell_unk', '[ĐẾM]')} **Tự Đếm Đạn Hardcore:** Không hiện số Đỏ/Xanh trên bàn — tập trung xem khay phát đồ & nạp đạn ở đầu mỗi lượt!`,
-          `${pxText('px_voice', '[VOICE]')} **Voice SFX + Edge Neural Tiếng Việt:** Tiếng súng khớp từng khung hình GIF và giọng bình luận tự nhiên!`,
+          '**2. Luật bắn, Khóa Máu và giọng đọc:**',
+          `${pxText('px_shell_blank', '[ĐẠN XANH]')} **Đạn xanh** không làm mất tim. Tự bắn mình trúng đạn xanh thì bạn được bắn tiếp; bắn đối thủ trúng đạn xanh thì lượt chuyển sang người khác.`,
+          `${pxText('px_shell_live', '[ĐẠN ĐỎ]')} **Đạn đỏ** làm người trúng mất 1 tim (hoặc 2 tim nếu đã dùng Cưa Sắt) rồi đổi lượt, trừ khi đối thủ đang bị Còng Tay.`,
+          `${pxText('px_shell_unk', '[BĂNG ĐẠN]')} **Tự nhớ băng đạn:** Bot chỉ hiện khay đạn đỏ và đạn xanh lúc mới nạp, sau đó bạn phải tự đếm số viên còn lại.`,
+          `${pxText('px_alert', '[KHÓA MÁU]')} **Khóa Máu:** Ở hiệp quyết định, khi tim tụt xuống mức thấp, tính năng hồi tim sẽ bị khóa và bạn không dùng được Thuốc Lá nữa.`,
+          `${pxText('px_voice', '[THOẠI]')} **Âm thanh trong kênh thoại:** Hãy vào kênh thoại rồi bấm **Bật Giọng Đọc** hoặc dùng \`/coquay voice\` để nghe tiếng súng và giọng đọc tiếng Việt khớp với từng lượt.`,
           '',
-          '**3. Kho 10 vật phẩm:**',
+          '**3. Công dụng 10 món đồ:**',
           ...catalogLines,
         ].join('\n')
       );
