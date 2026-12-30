@@ -671,13 +671,6 @@ export class GameSessionManager {
 
     session.busy = true;
     try {
-      if (state.guildId && !this.voice.isConnected(state.guildId)) {
-        const vc = getMemberVoiceChannel(interaction.member);
-        if (vc) {
-          await this.voice.joinChannel(vc);
-        }
-      }
-
       const res = setPlayerNameAndReady(state, userId, rawName);
       if (!res.ok) {
         await interaction.reply({
@@ -687,16 +680,28 @@ export class GameSessionManager {
         return;
       }
 
+      // ACK Discord IMMEDIATELY (<50ms) BEFORE joining voice or rendering GIFs!
+      if (interaction.isFromMessage()) {
+        await interaction.deferUpdate();
+      } else {
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      }
+
+      if (state.guildId && !this.voice.isConnected(state.guildId)) {
+        const vc = getMemberVoiceChannel(interaction.member);
+        if (vc) {
+          await this.voice.joinChannel(vc).catch(() => false);
+        }
+      }
+
       const matchJustStarted = state.phase === 'playing';
       this.voice.prefetchTts(state.guildId, res.ttsNarration);
 
       // If match just started -> lock controls while the 27f Reload Shuffle GIF + TTS play!
       const { payload, media } = this.buildPayloadWithMeta(state, matchJustStarted);
       if (interaction.isFromMessage()) {
-        await interaction.deferUpdate();
         await interaction.editReply(payload);
       } else {
-        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         if (session.boardMessage) {
           await session.boardMessage.edit(payload);
         }
@@ -777,9 +782,10 @@ export class GameSessionManager {
           });
           return;
         }
+        await interaction.deferUpdate();
         this.voice.prefetchTts(state.guildId, res.ttsNarration);
         const { payload, media } = this.buildPayloadWithMeta(state, true);
-        await interaction.update(payload);
+        await interaction.editReply(payload);
         this.triggerSyncedAudio(state, res);
         await this.completeActionLifecycle(session, res, media.durationMs);
       } finally {
@@ -800,7 +806,8 @@ export class GameSessionManager {
           });
           return;
         }
-        await interaction.update(this.buildPayloadWithMeta(state, false).payload);
+        await interaction.deferUpdate();
+        await interaction.editReply(this.buildPayloadWithMeta(state, false).payload);
       } finally {
         session.busy = false;
       }
@@ -864,9 +871,10 @@ export class GameSessionManager {
         nextState.messageId = state.messageId;
         nextState.lastVisual.seq = state.lastVisual.seq + 1;
 
+        await interaction.deferUpdate();
         session.state = nextState;
         session.dealerMemory = createDealerMemory();
-        await interaction.update(this.buildPayloadWithMeta(session.state, false).payload);
+        await interaction.editReply(this.buildPayloadWithMeta(session.state, false).payload);
         if (session.state.guildId && this.voice.isConnected(session.state.guildId)) {
           this.voice.speakVietnamese(
             session.state.guildId,
@@ -903,12 +911,14 @@ export class GameSessionManager {
             targetSeat: seat,
             seq: state.lastVisual.seq + 1,
           };
+          await interaction.deferUpdate();
           this.settleIfFinished(state);
           const tts = `${quitter.name} đã xin thua! ${state.players[winSeat].name} giành chiến thắng chung cuộc.`;
           this.voice.prefetchTts(state.guildId, tts);
-          await interaction.update(this.buildPayloadWithMeta(state, false).payload);
+          await interaction.editReply(this.buildPayloadWithMeta(state, false).payload);
           this.triggerSyncedAudio(state, { ttsNarration: tts });
         } else {
+          await interaction.deferUpdate();
           // Multi with >= 2 others still alive
           state.feed = pushFeed(
             state.feed,
@@ -922,7 +932,7 @@ export class GameSessionManager {
             actorSeat: state.currentTurn,
             seq: state.lastVisual.seq + 1,
           };
-          await interaction.update(this.buildPayloadWithMeta(state, false).payload);
+          await interaction.editReply(this.buildPayloadWithMeta(state, false).payload);
         }
       } finally {
         session.busy = false;
@@ -974,13 +984,14 @@ export class GameSessionManager {
           session.dealerMemory.knownPositions.clear();
         }
 
+        await interaction.deferUpdate();
         this.settleIfFinished(state);
         this.voice.prefetchTts(state.guildId, res.ttsNarration);
 
         // Lock controls while the play-once shot GIF + gunshot SFX + TTS play!
         const shouldLock = state.phase === 'playing';
         const { payload, media } = this.buildPayloadWithMeta(state, shouldLock);
-        await interaction.update(payload);
+        await interaction.editReply(payload);
 
         // Fire synced SFX right on muzzle flash frame (~600ms) + randomized TTS!
         this.triggerSyncedAudio(state, res);
@@ -1042,12 +1053,13 @@ export class GameSessionManager {
           session.dealerMemory.knownCurrentShell = null;
         }
 
+        await interaction.deferUpdate();
         this.settleIfFinished(state);
         this.voice.prefetchTts(state.guildId, res.ttsNarration);
 
         const shouldLock = state.phase === 'playing';
         const { payload, media } = this.buildPayloadWithMeta(state, shouldLock);
-        await interaction.update(payload);
+        await interaction.editReply(payload);
 
         this.triggerSyncedAudio(state, res);
 

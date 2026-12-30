@@ -57,7 +57,18 @@ async function bootstrap(): Promise<void> {
   // 2) Start hidden Render Free Tier keep-alive endpoint (GET /health -> 200 OK)
   await startHealthServer(Number(process.env.PORT) || 3000);
 
-  // 3) Connect Discord Bot if DISCORD_TOKEN is configured
+  // 3) NEVER connect to Discord Gateway inside Google AI Studio preview (prevents
+  //    dual-bot token collisions & "Bàn đã hết hạn" / 10062 Unknown interaction on Render!)
+  const isAiStudioPreview = Boolean(process.env.APPLET_ID || process.env.APPLET_DIR);
+  const forcePreviewBot = process.env.FORCE_DISCORD_IN_PREVIEW === 'true';
+  if (isAiStudioPreview && !forcePreviewBot) {
+    console.log(
+      '[discord] AI Studio preview detected — Discord bot login DISABLED so Render runs solo without conflict. (GET /health is live.)'
+    );
+    return;
+  }
+
+  // 4) Connect Discord Bot if DISCORD_TOKEN is configured
   const token = process.env.DISCORD_TOKEN?.trim();
   if (!token || token === 'YOUR_DISCORD_BOT_TOKEN') {
     console.warn(
