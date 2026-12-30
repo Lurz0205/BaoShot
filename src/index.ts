@@ -17,6 +17,22 @@ async function registerSlashCommands(
   const validGuildId = /^\d{17,20}$/.test(rawGuildId) ? rawGuildId : '';
   const inviteUrl = `https://discord.com/oauth2/authorize?client_id=${appId}&permissions=3197952&scope=bot%20applications.commands`;
 
+  const withRetry = async <T>(label: string, fn: () => Promise<T>): Promise<T> => {
+    let lastErr: unknown;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        return await fn();
+      } catch (err) {
+        lastErr = err;
+        const code = (err as { code?: number })?.code;
+        if (code === 50001 || attempt === 3) throw err;
+        console.warn(`[discord] ${label} attempt ${attempt} failed, retrying...`);
+        await new Promise((r) => setTimeout(r, attempt * 1500));
+      }
+    }
+    throw lastErr;
+  };
+
   if (validGuildId) {
     if (!joinedGuildIds.includes(validGuildId)) {
       console.warn(
@@ -24,9 +40,11 @@ async function registerSlashCommands(
       );
     } else {
       try {
-        await rest.put(Routes.applicationGuildCommands(appId, validGuildId), { body });
+        await withRetry(`guild command sync (${validGuildId})`, () =>
+          rest.put(Routes.applicationGuildCommands(appId, validGuildId), { body })
+        );
         console.log(
-          `[discord] Registered ${body.length} guild slash command(s) for guild ${validGuildId}`
+          `[discord] Auto-registered ${body.length} guild slash command(s) for guild ${validGuildId}`
         );
         return;
       } catch (err: unknown) {
@@ -45,8 +63,28 @@ async function registerSlashCommands(
     }
   }
 
-  await rest.put(Routes.applicationCommands(appId), { body });
-  console.log(`[discord] Registered ${body.length} global slash command(s) (appId=${appId})`);
+  await withRetry('global command sync', () =>
+    rest.put(Routes.applicationCommands(appId), { body })
+  );
+  console.log(`[discord] Auto-registered ${body.length} global slash command(s) (appId=${appId})`);
+
+  // Clear any stale per-guild commands left over from an earlier DISCORD_GUILD_ID deploy
+  // so old guild commands never shadow or duplicate the freshly registered global commands.
+  if (joinedGuildIds.length > 0 && joinedGuildIds.length <= 20) {
+    for (const gid of joinedGuildIds) {
+      try {
+        const existingGuildCmds = (await rest.get(
+          Routes.applicationGuildCommands(appId, gid)
+        )) as unknown[];
+        if (Array.isArray(existingGuildCmds) && existingGuildCmds.length > 0) {
+          await rest.put(Routes.applicationGuildCommands(appId, gid), { body: [] });
+          console.log(`[discord] Cleared ${existingGuildCmds.length} stale guild command(s) in guild ${gid}`);
+        }
+      } catch {
+        // Ignore guilds without guild-command scope
+      }
+    }
+  }
 }
 
 async function bootstrap(): Promise<void> {
@@ -91,14 +129,15 @@ async function bootstrap(): Promise<void> {
       `[discord] Logged in as ${readyClient.user.tag} (appId=${appId}, servers=${joinedGuildIds.length})`
     );
 
-    // Upload/sync custom 64x64 pixel art Application Emojis (used across ALL buttons, select menus, embeds)
-    await syncApplicationPixelEmojis(readyClient);
-
-    try {
-      await registerSlashCommands(token, appId, joinedGuildIds);
-    } catch (err) {
-      console.error('[discord] Failed registering slash commands:', err);
-    }
+    // Register slash commands and sync emojis independently so neither can block the other on startup!
+    await Promise.all([
+      registerSlashCommands(token, appId, joinedGuildIds).catch((err) => {
+        console.error('[discord] Failed auto-registering slash commands:', err);
+      }),
+      syncApplicationPixelEmojis(readyClient).catch((err) => {
+        console.warn('[emojis] Emoji sync error (non-fatal):', err);
+      }),
+    ]);
   });
 
   client.on(Events.InteractionCreate, async (interaction) => {
