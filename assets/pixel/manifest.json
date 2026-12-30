@@ -1,0 +1,314 @@
+{
+  "bg_lobby": {
+    "file": "backgrounds/lobby.png",
+    "width": 320,
+    "height": 180,
+    "category": "backgrounds"
+  },
+  "bg_table_normal": {
+    "file": "backgrounds/table_normal.png",
+    "width": 320,
+    "height": 180,
+    "category": "backgrounds"
+  },
+  "bg_table_sudden_death": {
+    "file": "backgrounds/table_sudden_death.png",
+    "width": 320,
+    "height": 180,
+    "category": "backgrounds"
+  },
+  "bg_execution_victory": {
+    "file": "backgrounds/execution_victory.png",
+    "width": 320,
+    "height": 180,
+    "category": "backgrounds"
+  },
+  "dealer_idle": {
+    "file": "characters/dealer_idle.png",
+    "width": 48,
+    "height": 52,
+    "category": "characters"
+  },
+  "dealer_aim": {
+    "file": "characters/dealer_aim.png",
+    "width": 46,
+    "height": 52,
+    "category": "characters"
+  },
+  "dealer_hurt": {
+    "file": "characters/dealer_hurt.png",
+    "width": 52,
+    "height": 52,
+    "category": "characters"
+  },
+  "player_gas_mask": {
+    "file": "characters/player_gas_mask.png",
+    "width": 49,
+    "height": 52,
+    "category": "characters"
+  },
+  "player_rebel": {
+    "file": "characters/player_rebel.png",
+    "width": 52,
+    "height": 51,
+    "category": "characters"
+  },
+  "skull_dead": {
+    "file": "characters/skull_dead.png",
+    "width": 33,
+    "height": 48,
+    "category": "characters"
+  },
+  "cuffed_silhouette": {
+    "file": "characters/cuffed_silhouette.png",
+    "width": 43,
+    "height": 48,
+    "category": "characters"
+  },
+  "winner_skull": {
+    "file": "characters/winner_skull.png",
+    "width": 37,
+    "height": 52,
+    "category": "characters"
+  },
+  "shotgun_idle": {
+    "file": "weapons/shotgun_idle.png",
+    "width": 96,
+    "height": 27,
+    "category": "weapons"
+  },
+  "shotgun_idle_left": {
+    "file": "weapons/shotgun_idle_left.png",
+    "width": 96,
+    "height": 27,
+    "category": "weapons"
+  },
+  "shotgun_sawed": {
+    "file": "weapons/shotgun_sawed.png",
+    "width": 84,
+    "height": 24,
+    "category": "weapons"
+  },
+  "shotgun_sawed_left": {
+    "file": "weapons/shotgun_sawed_left.png",
+    "width": 84,
+    "height": 24,
+    "category": "weapons"
+  },
+  "shotgun_barrel_blast": {
+    "file": "weapons/shotgun_barrel_blast.png",
+    "width": 74,
+    "height": 44,
+    "category": "weapons"
+  },
+  "shotgun_barrel_blast_left": {
+    "file": "weapons/shotgun_barrel_blast_left.png",
+    "width": 74,
+    "height": 44,
+    "category": "weapons"
+  },
+  "shotgun_fire_live": {
+    "file": "weapons/shotgun_fire_live.png",
+    "width": 112,
+    "height": 44,
+    "category": "weapons"
+  },
+  "shotgun_fire_live_left": {
+    "file": "weapons/shotgun_fire_live_left.png",
+    "width": 112,
+    "height": 44,
+    "category": "weapons"
+  },
+  "shotgun_fire_blank": {
+    "file": "weapons/shotgun_fire_blank.png",
+    "width": 96,
+    "height": 38,
+    "category": "weapons"
+  },
+  "shotgun_fire_blank_left": {
+    "file": "weapons/shotgun_fire_blank_left.png",
+    "width": 96,
+    "height": 38,
+    "category": "weapons"
+  },
+  "shotgun_smoke_cool": {
+    "file": "weapons/shotgun_smoke_cool.png",
+    "width": 78,
+    "height": 40,
+    "category": "weapons"
+  },
+  "shotgun_smoke_cool_left": {
+    "file": "weapons/shotgun_smoke_cool_left.png",
+    "width": 78,
+    "height": 40,
+    "category": "weapons"
+  },
+  "shell_live": {
+    "file": "weapons/shell_live.png",
+    "width": 16,
+    "height": 36,
+    "category": "weapons"
+  },
+  "shell_blank": {
+    "file": "weapons/shell_blank.png",
+    "width": 16,
+    "height": 36,
+    "category": "weapons"
+  },
+  "shell_unknown": {
+    "file": "weapons/shell_unknown.png",
+    "width": 16,
+    "height": 36,
+    "category": "weapons"
+  },
+  "shell_spent": {
+    "file": "weapons/shell_spent.png",
+    "width": 25,
+    "height": 32,
+    "category": "weapons"
+  },
+  "item_magnifying_glass": {
+    "file": "items/item_magnifying_glass.png",
+    "width": 22,
+    "height": 24,
+    "category": "items"
+  },
+  "item_handsaw": {
+    "file": "items/item_handsaw.png",
+    "width": 23,
+    "height": 24,
+    "category": "items"
+  },
+  "item_beer": {
+    "file": "items/item_beer.png",
+    "width": 13,
+    "height": 24,
+    "category": "items"
+  },
+  "item_cigarettes": {
+    "file": "items/item_cigarettes.png",
+    "width": 16,
+    "height": 24,
+    "category": "items"
+  },
+  "item_handcuffs": {
+    "file": "items/item_handcuffs.png",
+    "width": 24,
+    "height": 20,
+    "category": "items"
+  },
+  "item_burner_phone": {
+    "file": "items/item_burner_phone.png",
+    "width": 18,
+    "height": 24,
+    "category": "items"
+  },
+  "item_inverter": {
+    "file": "items/item_inverter.png",
+    "width": 24,
+    "height": 20,
+    "category": "items"
+  },
+  "item_adrenaline": {
+    "file": "items/item_adrenaline.png",
+    "width": 24,
+    "height": 24,
+    "category": "items"
+  },
+  "item_expired_meds": {
+    "file": "items/item_expired_meds.png",
+    "width": 24,
+    "height": 20,
+    "category": "items"
+  },
+  "item_jammer": {
+    "file": "items/item_jammer.png",
+    "width": 11,
+    "height": 24,
+    "category": "items"
+  },
+  "hud_charge_full": {
+    "file": "hud/hud_charge_full.png",
+    "width": 15,
+    "height": 14,
+    "category": "hud"
+  },
+  "hud_charge_empty": {
+    "file": "hud/hud_charge_empty.png",
+    "width": 15,
+    "height": 13,
+    "category": "hud"
+  },
+  "hud_badge_double_dmg": {
+    "file": "hud/hud_badge_double_dmg.png",
+    "width": 21,
+    "height": 22,
+    "category": "hud"
+  },
+  "hud_badge_cuffed": {
+    "file": "hud/hud_badge_cuffed.png",
+    "width": 20,
+    "height": 18,
+    "category": "hud"
+  },
+  "hud_penalty_wheel": {
+    "file": "hud/hud_penalty_wheel.png",
+    "width": 31,
+    "height": 32,
+    "category": "hud"
+  },
+  "hud_crt_alert": {
+    "file": "hud/hud_crt_alert.png",
+    "width": 22,
+    "height": 20,
+    "category": "hud"
+  },
+  "vfx_muzzle_1": {
+    "file": "vfx/vfx_muzzle_1.png",
+    "width": 36,
+    "height": 36,
+    "category": "vfx"
+  },
+  "vfx_muzzle_2": {
+    "file": "vfx/vfx_muzzle_2.png",
+    "width": 54,
+    "height": 51,
+    "category": "vfx"
+  },
+  "vfx_blood_hit": {
+    "file": "vfx/vfx_blood_hit.png",
+    "width": 47,
+    "height": 48,
+    "category": "vfx"
+  },
+  "vfx_blank_puff": {
+    "file": "vfx/vfx_blank_puff.png",
+    "width": 42,
+    "height": 41,
+    "category": "vfx"
+  },
+  "vfx_scan_reticle": {
+    "file": "vfx/vfx_scan_reticle.png",
+    "width": 45,
+    "height": 46,
+    "category": "vfx"
+  },
+  "vfx_heal_shock": {
+    "file": "vfx/vfx_heal_shock.png",
+    "width": 46,
+    "height": 48,
+    "category": "vfx"
+  },
+  "vfx_glitch_shatter": {
+    "file": "vfx/vfx_glitch_shatter.png",
+    "width": 47,
+    "height": 48,
+    "category": "vfx"
+  },
+  "vfx_reload_clink": {
+    "file": "vfx/vfx_reload_clink.png",
+    "width": 33,
+    "height": 36,
+    "category": "vfx"
+  }
+}

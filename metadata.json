@@ -1,0 +1,6 @@
+{
+  "name": "Cò Quay Shotgun — Buckshot Roulette Discord Bot",
+  "description": "Discord bot trò chơi đấu trí sinh tồn Buckshot Roulette phong cách industrial neon CRT pixel art, tối ưu Render Free Tier.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

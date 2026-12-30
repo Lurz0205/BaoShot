@@ -1,0 +1,1332 @@
+import {
+  ALL_ITEM_IDS,
+  ITEM_CATALOG,
+  type ActionResult,
+  type GameMode,
+  type GameState,
+  type ItemId,
+  type PlayerSeat,
+  type PlayerState,
+  type PrivateIntel,
+  type ShellType,
+} from './types';
+import {
+  BLANK_OPPONENT_QUIPS,
+  BLANK_SELF_QUIPS,
+  LIVE_HIT_OPPONENT_QUIPS,
+  LIVE_HIT_SELF_QUIPS,
+  PENALTY_POOL,
+  pickRandom,
+  pickTts,
+  pushFeed,
+} from './dialogue';
+
+export interface CreateMatchOptions {
+  matchId: string;
+  channelId: string;
+  guildId?: string;
+  hostId: string;
+  hostName: string;
+  mode: GameMode;
+  invitedOpponent?: { id: string; name: string };
+  maxRounds?: 1 | 3;
+  maxPlayers?: number; // 2..4 for multi
+  betAmount?: number;
+  enablePenalty?: boolean;
+  rng?: () => number;
+}
+
+const MAX_ITEMS_PER_PLAYER = 6;
+const SEAT_AVATARS = [
+  'player_gas_mask',
+  'player_rebel',
+  'dealer_idle',
+  'dealer_aim',
+] as const;
+
+export function getRoundConfig(
+  round: number,
+  maxRounds = 3,
+  playerCount = 2
+): {
+  maxHp: number;
+  itemsPerReload: number;
+  minShells: number;
+  maxShells: number;
+  wireCutThreshold: number;
+} {
+  // Single-round sudden duel: slightly more HP & items for juicy 1-round tactics
+  if (maxRounds === 1) {
+    const extra = playerCount >= 3 ? 2 : 0;
+    return {
+      maxHp: playerCount >= 3 ? 3 : 4,
+      itemsPerReload: 2,
+      minShells: 4 + extra,
+      maxShells: 6 + extra,
+      wireCutThreshold: 1,
+    };
+  }
+
+  const shellBoost = playerCount >= 3 ? 2 : 0;
+  if (round <= 1) {
+    return {
+      maxHp: 3,
+      itemsPerReload: 1,
+      minShells: 3 + shellBoost,
+      maxShells: 5 + shellBoost,
+      wireCutThreshold: 0,
+    };
+  }
+  if (round === 2) {
+    return {
+      maxHp: 4,
+      itemsPerReload: 2,
+      minShells: 4 + shellBoost,
+      maxShells: 7 + shellBoost,
+      wireCutThreshold: 0,
+    };
+  }
+  return {
+    maxHp: 5,
+    itemsPerReload: 3,
+    minShells: 5 + shellBoost,
+    maxShells: 8 + shellBoost,
+    wireCutThreshold: 2,
+  };
+}
+
+function shuffle<T>(arr: T[], rng: () => number): T[] {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+export function generateRack(
+  round: number,
+  rng: () => number = Math.random,
+  maxRounds = 3,
+  playerCount = 2
+): { chamber: ShellType[]; liveCount: number; blankCount: number } {
+  const cfg = getRoundConfig(round, maxRounds, playerCount);
+  const total =
+    cfg.minShells + Math.floor(rng() * (cfg.maxShells - cfg.minShells + 1));
+
+  const minLive = Math.max(1, Math.floor(total * 0.35));
+  const maxLive = Math.min(total - 1, Math.ceil(total * 0.65));
+  const liveCount =
+    minLive + Math.floor(rng() * Math.max(1, maxLive - minLive + 1));
+  const blankCount = total - liveCount;
+
+  const shells: ShellType[] = [
+    ...Array<ShellType>(liveCount).fill('live'),
+    ...Array<ShellType>(blankCount).fill('blank'),
+  ];
+
+  return {
+    chamber: shuffle(shells, rng),
+    liveCount,
+    blankCount,
+  };
+}
+
+function dealItemsToPlayer(
+  player: PlayerState,
+  count: number,
+  rng: () => number
+): ItemId[] {
+  const added: ItemId[] = [];
+  for (let i = 0; i < count; i++) {
+    if (player.items.length >= MAX_ITEMS_PER_PLAYER) break;
+    const picked = pickRandom(ALL_ITEM_IDS, rng);
+    player.items.push(picked);
+    added.push(picked);
+  }
+  return added;
+}
+
+function syncWireCutFlags(state: GameState): void {
+  const cfg = getRoundConfig(state.round, state.maxRounds, state.players.length);
+  if (cfg.wireCutThreshold <= 0) return;
+  for (const p of state.players) {
+    if (p.hp <= cfg.wireCutThreshold && p.hp > 0) {
+      p.wiresCut = true;
+    }
+  }
+}
+
+export function getReadyCount(state: GameState): number {
+  return state.players.filter((p) => Boolean(p.id) && p.ready).length;
+}
+
+export function getSeatedCount(state: GameState): number {
+  return state.players.filter((p) => Boolean(p.id)).length;
+}
+
+export function getAliveSeats(state: GameState): PlayerSeat[] {
+  return state.players
+    .filter((p) => Boolean(p.id) && p.hp > 0)
+    .map((p) => p.seat);
+}
+
+export function getPlayerSeatById(state: GameState, userId: string): PlayerSeat | null {
+  for (const p of state.players) {
+    if (p.id && p.id === userId) return p.seat;
+  }
+  return null;
+}
+
+/**
+ * Returns the next alive player seat clockwise after `seat`.
+ * In 2-player games this is always the opposite seat (0 <-> 1).
+ */
+export function getNextAliveSeat(state: GameState, fromSeat: PlayerSeat): PlayerSeat {
+  const n = state.players.length;
+  for (let offset = 1; offset <= n; offset++) {
+    const idx = (fromSeat + offset) % n;
+    if (state.players[idx].id && state.players[idx].hp > 0) {
+      return idx;
+    }
+  }
+  return fromSeat;
+}
+
+export function getOpponentSeat(seat: PlayerSeat, state?: GameState): PlayerSeat {
+  if (state) {
+    return getNextAliveSeat(state, seat);
+  }
+  return seat === 0 ? 1 : 0;
+}
+
+export function getAliveOpponents(state: GameState, actorSeat: PlayerSeat): PlayerState[] {
+  return state.players.filter(
+    (p) => Boolean(p.id) && p.seat !== actorSeat && p.hp > 0
+  );
+}
+
+/**
+ * Creates a new match in the pre-game Ready Lobby (Solo, 1v1 PvP, or 2-4 Player Multi).
+ */
+export function createMatch(opts: CreateMatchOptions): GameState {
+  const maxRounds: 1 | 3 = opts.maxRounds ?? (opts.mode === 'multi' ? 1 : 3);
+  const maxPlayers =
+    opts.mode === 'multi'
+      ? Math.min(4, Math.max(2, opts.maxPlayers ?? 4))
+      : 2;
+  const betAmount = Math.max(0, Math.floor(opts.betAmount ?? 0));
+  const cfg = getRoundConfig(1, maxRounds, maxPlayers);
+
+  const players: PlayerState[] = [];
+
+  // Seat 0: Host
+  players.push({
+    seat: 0,
+    id: opts.hostId,
+    name: opts.hostName,
+    isBot: false,
+    ready: false,
+    avatarSprite: SEAT_AVATARS[0],
+    hp: cfg.maxHp,
+    maxHp: cfg.maxHp,
+    items: [],
+    cuffed: false,
+    jammed: false,
+    wiresCut: false,
+    roundsWon: 0,
+  });
+
+  if (opts.mode === 'dealer') {
+    players.push({
+      seat: 1,
+      id: 'DEALER_BOT',
+      name: 'Chủ Sòng',
+      isBot: true,
+      ready: true, // Bot Dealer is already ready (1/2)
+      avatarSprite: 'dealer_idle',
+      hp: cfg.maxHp,
+      maxHp: cfg.maxHp,
+      items: [],
+      cuffed: false,
+      jammed: false,
+      wiresCut: false,
+      roundsWon: 0,
+    });
+  } else if (opts.mode === 'pvp') {
+    players.push({
+      seat: 1,
+      id: opts.invitedOpponent?.id ?? '',
+      name: opts.invitedOpponent?.name ?? 'Chờ đối thủ',
+      isBot: false,
+      ready: false,
+      avatarSprite: SEAT_AVATARS[1],
+      hp: cfg.maxHp,
+      maxHp: cfg.maxHp,
+      items: [],
+      cuffed: false,
+      jammed: false,
+      wiresCut: false,
+      roundsWon: 0,
+    });
+  } else {
+    // Multiplayer 2..4 seats
+    for (let s = 1; s < maxPlayers; s++) {
+      players.push({
+        seat: s,
+        id: '',
+        name: `Ghế trống #${s + 1}`,
+        isBot: false,
+        ready: false,
+        avatarSprite: SEAT_AVATARS[s % SEAT_AVATARS.length],
+        hp: cfg.maxHp,
+        maxHp: cfg.maxHp,
+        items: [],
+        cuffed: false,
+        jammed: false,
+        wiresCut: false,
+        roundsWon: 0,
+      });
+    }
+  }
+
+  const modeTag =
+    opts.mode === 'dealer'
+      ? 'Solo vs Chủ Sòng'
+      : opts.mode === 'pvp'
+        ? '1v1 PvP'
+        : `Multiplayer (Tối đa ${maxPlayers} người)`;
+  const roundTag = maxRounds === 1 ? 'Đấu 1 Hiệp Sinh Tử' : 'Best-of-3 (3 Hiệp)';
+  const betTag = betAmount > 0 ? ` — Cược ${betAmount.toLocaleString('vi-VN')} điểm/người` : '';
+
+  const now = Date.now();
+  const state: GameState = {
+    matchId: opts.matchId,
+    channelId: opts.channelId,
+    guildId: opts.guildId,
+    mode: opts.mode,
+    phase: 'lobby',
+    round: 1,
+    maxRounds,
+    maxPlayers,
+    betAmount,
+    enablePenalty: opts.enablePenalty ?? true,
+    players,
+    currentTurn: 0,
+    chamber: [],
+    rackLiveTotal: 0,
+    rackBlankTotal: 0,
+    spentShells: [],
+    barrelSawed: false,
+    pendingAdrenaline: false,
+    feed: [
+      `Mở bàn ${modeTag} · ${roundTag}${betTag}.`,
+      opts.mode === 'dealer'
+        ? `Chủ Sòng đã sẵn sàng (1/2). ${opts.hostName} bấm [Nhập Tên & Sẵn Sàng] để khai hỏa!`
+        : `Mỗi người bấm [Nhập Tên & Sẵn Sàng] — đủ người bàn tự xáo đạn khai hỏa!`,
+    ],
+    lastVisual: {
+      kind: 'idle',
+      actorSeat: 0,
+      seq: 1,
+    },
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  return state;
+}
+
+export function startRoundRack(
+  state: GameState,
+  rng: () => number = Math.random,
+  isNewRound = false
+): void {
+  const cfg = getRoundConfig(state.round, state.maxRounds, state.players.length);
+  if (isNewRound) {
+    for (const p of state.players) {
+      p.hp = cfg.maxHp;
+      p.maxHp = cfg.maxHp;
+      p.items = [];
+      p.cuffed = false;
+      p.jammed = false;
+      p.wiresCut = false;
+    }
+  }
+
+  const rack = generateRack(state.round, rng, state.maxRounds, state.players.length);
+  state.chamber = rack.chamber;
+  state.rackLiveTotal = rack.liveCount;
+  state.rackBlankTotal = rack.blankCount;
+  state.spentShells = [];
+  state.barrelSawed = false;
+  state.pendingAdrenaline = false;
+
+  if (cfg.itemsPerReload > 0) {
+    for (const p of state.players) {
+      if (p.id && p.hp > 0) {
+        dealItemsToPlayer(p, cfg.itemsPerReload, rng);
+      }
+    }
+  }
+}
+
+function finalizeMatchStart(
+  state: GameState,
+  rng: () => number
+): ActionResult {
+  // Trim any empty seats in multiplayer if started early (e.g. 3/4 players ready)
+  if (state.mode === 'multi') {
+    const activePlayers = state.players.filter((p) => Boolean(p.id) && p.ready);
+    activePlayers.forEach((p, idx) => {
+      p.seat = idx;
+      p.avatarSprite = SEAT_AVATARS[idx % SEAT_AVATARS.length];
+    });
+    state.players = activePlayers;
+    state.maxPlayers = activePlayers.length;
+  }
+
+  state.phase = 'playing';
+  state.round = 1;
+  state.currentTurn =
+    state.mode === 'dealer' ? 0 : Math.floor(rng() * state.players.length);
+  startRoundRack(state, rng, true);
+
+  const starter = state.players[state.currentTurn].name;
+  const roster = state.players.map((p) => p.name).join(' vs ');
+  const roundLabel =
+    state.maxRounds === 1 ? 'ĐẤU 1 HIỆP SINH TỬ' : `HIỆP 1/${state.maxRounds}`;
+
+  state.feed = [
+    `[KHAI HỎA] ${roster} — Đủ ${state.players.length}/${state.players.length} sẵn sàng!`,
+    `[NẠP ĐẠN] ${roundLabel}: ${state.rackLiveTotal} Đỏ / ${state.rackBlankTotal} Xanh — Lượt đầu: ${starter}.`,
+  ];
+  state.lastVisual = {
+    kind: 'reload',
+    actorSeat: state.currentTurn,
+    seq: state.lastVisual.seq + 1,
+  };
+  state.updatedAt = Date.now();
+
+  return {
+    ok: true,
+    state,
+    soundEffect: 'reload',
+    soundDelayMs: 250,
+    ttsNarration: pickTts(
+      'matchStart',
+      {
+        live: state.rackLiveTotal,
+        blank: state.rackBlankTotal,
+        starter,
+      },
+      rng
+    ),
+  };
+}
+
+/**
+ * Player submits their display name via Modal and marks themselves Ready in the pre-game lobby.
+ * Auto-starts when all seats (maxPlayers/maxPlayers) are Ready!
+ */
+export function setPlayerNameAndReady(
+  state: GameState,
+  userId: string,
+  rawName: string,
+  rng: () => number = Math.random
+): ActionResult {
+  if (state.phase !== 'lobby') {
+    return { ok: false, error: 'Trận đấu đã bắt đầu hoặc kết thúc rồi!', state };
+  }
+
+  const cleanName = rawName.trim().replace(/\s+/g, ' ').slice(0, 18);
+  if (!cleanName) {
+    return { ok: false, error: 'Tên hiển thị không được để trống!', state };
+  }
+
+  let seat = getPlayerSeatById(state, userId);
+
+  if (seat === null) {
+    if (state.mode === 'dealer') {
+      return {
+        ok: false,
+        error: `Bàn solo này là của ${state.players[0].name} đấu với Chủ Sòng!`,
+        state,
+      };
+    }
+
+    const emptySeat = state.players.find((p) => !p.id);
+    if (!emptySeat) {
+      return {
+        ok: false,
+        error: 'Bàn đã đủ người rồi! Hãy mở bàn mới nếu muốn chơi.',
+        state,
+      };
+    }
+    emptySeat.id = userId;
+    seat = emptySeat.seat;
+  }
+
+  state.players[seat].name = cleanName;
+  state.players[seat].ready = true;
+  state.lastVisual = {
+    kind: 'idle',
+    actorSeat: seat,
+    seq: state.lastVisual.seq + 1,
+  };
+  state.updatedAt = Date.now();
+
+  const readyCount = getReadyCount(state);
+  if (readyCount < state.maxPlayers) {
+    state.feed = pushFeed(
+      state.feed,
+      `[SẴN SÀNG ${readyCount}/${state.maxPlayers}] ${cleanName} đã ký tên và sẵn sàng!`
+    );
+    return {
+      ok: true,
+      state,
+      ttsNarration: pickTts('lobbyReadyOne', { name: cleanName }, rng),
+    };
+  }
+
+  return finalizeMatchStart(state, rng);
+}
+
+/**
+ * Allows the host of a Multiplayer lobby (e.g. 2/4 or 3/4 ready) to start immediately without waiting for seat 4.
+ */
+export function startMultiMatchNow(
+  state: GameState,
+  userId: string,
+  rng: () => number = Math.random
+): ActionResult {
+  if (state.phase !== 'lobby' || state.mode !== 'multi') {
+    return { ok: false, error: 'Chỉ phòng chờ Multiplayer mới dùng được nút này!', state };
+  }
+  if (state.players[0].id !== userId) {
+    return { ok: false, error: 'Chỉ chủ bàn mới bấm Bắt Đầu Ngay được!', state };
+  }
+  const readyCount = getReadyCount(state);
+  if (readyCount < 2) {
+    return { ok: false, error: 'Cần tối thiểu 2 người bấm Sẵn Sàng mới bắt đầu được!', state };
+  }
+  return finalizeMatchStart(state, rng);
+}
+
+export function togglePlayerUnready(
+  state: GameState,
+  userId: string
+): ActionResult {
+  if (state.phase !== 'lobby') {
+    return { ok: false, error: 'Trận đấu đã bắt đầu rồi!', state };
+  }
+  const seat = getPlayerSeatById(state, userId);
+  if (seat === null) {
+    return { ok: false, error: 'Bạn chưa ngồi vào bàn này.', state };
+  }
+  state.players[seat].ready = false;
+  const count = getReadyCount(state);
+  state.feed = pushFeed(
+    state.feed,
+    `[HỦY SẴN SÀNG ${count}/${state.maxPlayers}] ${state.players[seat].name} tạm bỏ sẵn sàng.`
+  );
+  state.lastVisual = {
+    kind: 'idle',
+    actorSeat: seat,
+    seq: state.lastVisual.seq + 1,
+  };
+  state.updatedAt = Date.now();
+  return { ok: true, state };
+}
+
+/** Convenience wrapper used by rematch/tests */
+export function joinPvpLobby(
+  state: GameState,
+  userId: string,
+  userName: string,
+  rng: () => number = Math.random
+): ActionResult {
+  return setPlayerNameAndReady(state, userId, userName, rng);
+}
+
+function advanceTurn(
+  state: GameState,
+  rng: () => number
+): { cuffedVictimName?: string } {
+  const actor = state.players[state.currentTurn];
+  if (actor.jammed) {
+    actor.jammed = false;
+  }
+
+  let candidate = getNextAliveSeat(state, state.currentTurn);
+  const nextPlayer = state.players[candidate];
+
+  // If the next alive player is cuffed, skip them once!
+  if (nextPlayer.seat !== state.currentTurn && nextPlayer.cuffed) {
+    nextPlayer.cuffed = false;
+    const afterSkipped = getNextAliveSeat(state, candidate);
+    state.currentTurn = afterSkipped;
+    state.feed = pushFeed(
+      state.feed,
+      `[CÒNG TAY] ${nextPlayer.name} bị mất lượt — ${state.players[afterSkipped].name} cầm súng!`
+    );
+    return { cuffedVictimName: nextPlayer.name };
+  }
+
+  state.currentTurn = candidate;
+  void rng;
+  return {};
+}
+
+function checkPostActionOutcome(
+  state: GameState,
+  lastVictimSeat: PlayerSeat | undefined,
+  rng: () => number
+): {
+  eventType: 'none' | 'finished' | 'next_round' | 'reload_rack';
+  eliminatedName?: string;
+  aliveLeft?: number;
+} {
+  const aliveSeats = getAliveSeats(state);
+
+  // Check if round/match ended (<= 1 survivor left!)
+  if (aliveSeats.length <= 1) {
+    const roundWinnerSeat = aliveSeats[0] ?? state.currentTurn;
+    const roundWinner = state.players[roundWinnerSeat];
+    const loserSeat =
+      lastVictimSeat !== undefined && lastVictimSeat !== roundWinnerSeat
+        ? lastVictimSeat
+        : state.players.find((p) => p.seat !== roundWinnerSeat)?.seat ?? 0;
+    const roundLoser = state.players[loserSeat];
+
+    roundWinner.roundsWon += 1;
+
+    const winsNeeded = Math.ceil(state.maxRounds / 2);
+    if (roundWinner.roundsWon >= winsNeeded || state.round >= state.maxRounds) {
+      state.phase = 'finished';
+      state.winnerSeat = roundWinnerSeat;
+      state.loserSeat = loserSeat;
+      state.pendingTransition = undefined;
+      if (state.enablePenalty) {
+        state.penalty = pickRandom(PENALTY_POOL, rng);
+      }
+      const scoreSummary = state.players
+        .map((p) => `${p.name}:${p.roundsWon}`)
+        .join(' - ');
+      state.feed = pushFeed(
+        state.feed,
+        `[KẾT THÚC] ${roundWinner.name} giành chiến thắng chung cuộc (${scoreSummary})!`
+      );
+      state.lastVisual = {
+        ...state.lastVisual,
+        kind: 'victory',
+        actorSeat: roundWinnerSeat,
+        targetSeat: loserSeat,
+        seq: state.lastVisual.seq + 1,
+      };
+      return { eventType: 'finished' };
+    }
+
+    // Match continues -> Queue a dramatic Round Clear + Reload Shuffle transition!
+    // Do NOT overwrite lastVisual yet so the fatal shot GIF plays cleanly first!
+    state.pendingTransition = {
+      kind: 'next_round',
+      nextRound: state.round + 1,
+      roundWinnerSeat,
+      roundWinnerName: roundWinner.name,
+      nextStarterSeat: loserSeat,
+    };
+    state.feed = pushFeed(
+      state.feed,
+      `[HẾT HIỆP ${state.round}] ${roundWinner.name} thắng hiệp! Chuẩn bị sang Hiệp ${state.round + 1}...`
+    );
+    return { eventType: 'next_round' };
+  }
+
+  // In Multiplayer (3-4 players), announce if the victim just got eliminated while >= 2 remain alive
+  let eliminatedName: string | undefined;
+  if (
+    lastVictimSeat !== undefined &&
+    state.players[lastVictimSeat].hp <= 0 &&
+    state.players.length > 2
+  ) {
+    eliminatedName = state.players[lastVictimSeat].name;
+    state.feed = pushFeed(
+      state.feed,
+      `[BỊ LOẠI] ${eliminatedName} gục ngã! Còn ${aliveSeats.length} người sống sót.`
+    );
+  }
+
+  // Check if chamber is now empty -> Queue Reload Shuffle cutscene!
+  if (state.chamber.length === 0) {
+    state.pendingTransition = {
+      kind: 'reload_rack',
+      nextRound: state.round,
+      nextStarterSeat: state.currentTurn, // updated after advanceTurn
+    };
+    return {
+      eventType: 'reload_rack',
+      eliminatedName,
+      aliveLeft: aliveSeats.length,
+    };
+  }
+
+  return {
+    eventType: 'none',
+    eliminatedName,
+    aliveLeft: aliveSeats.length,
+  };
+}
+
+/**
+ * Executes a queued Rack Reload or Round Clear -> Next Round transition!
+ * Called by session-manager AFTER the triggering shot/beer GIF + audio finish playing,
+ * ensuring players ALWAYS see the full 28-frame Reload Shuffle or 32-frame Round Clear animation!
+ */
+export function applyPendingTransition(
+  state: GameState,
+  rng: () => number = Math.random
+): ActionResult {
+  const pending = state.pendingTransition;
+  if (!pending || state.phase !== 'playing') {
+    return { ok: false, error: 'Không có chuyển cảnh nào đang chờ.', state };
+  }
+
+  state.pendingTransition = undefined;
+
+  if (pending.kind === 'next_round') {
+    state.round = pending.nextRound;
+    state.currentTurn = pending.nextStarterSeat;
+    startRoundRack(state, rng, true);
+
+    const starter = state.players[state.currentTurn].name;
+    const roundWinner = pending.roundWinnerName ?? state.players[0].name;
+    state.feed = pushFeed(
+      state.feed,
+      `[HIỆP ${state.round}/${state.maxRounds}] Nạp ${state.rackLiveTotal} Đỏ / ${state.rackBlankTotal} Xanh + phát đồ mới! Lượt: ${starter}.`
+    );
+    state.lastVisual = {
+      kind: 'round_clear',
+      actorSeat: state.currentTurn,
+      roundWinnerName: roundWinner,
+      seq: state.lastVisual.seq + 1,
+    };
+    state.updatedAt = Date.now();
+
+    return {
+      ok: true,
+      state,
+      triggerDealerTurn:
+        state.phase === 'playing' && state.players[state.currentTurn].isBot,
+      soundEffect: 'reload',
+      soundDelayMs: 650,
+      ttsNarration: pickTts(
+        'nextRound',
+        {
+          winner: roundWinner,
+          round: state.round,
+          live: state.rackLiveTotal,
+          blank: state.rackBlankTotal,
+          next: starter,
+        },
+        rng
+      ),
+    };
+  }
+
+  // Reload new rack within the same round
+  startRoundRack(state, rng, false);
+  const nextName = state.players[state.currentTurn].name;
+  state.feed = pushFeed(
+    state.feed,
+    `[NẠP BĂNG MỚI] Hết đạn! Xáo ${state.rackLiveTotal} Đỏ / ${state.rackBlankTotal} Xanh + phát thêm đồ — Lượt: ${nextName}.`
+  );
+  state.lastVisual = {
+    kind: 'reload',
+    actorSeat: state.currentTurn,
+    seq: state.lastVisual.seq + 1,
+  };
+  state.updatedAt = Date.now();
+
+  return {
+    ok: true,
+    state,
+    triggerDealerTurn:
+      state.phase === 'playing' && state.players[state.currentTurn].isBot,
+    soundEffect: 'reload',
+    soundDelayMs: 250,
+    ttsNarration: pickTts(
+      'reloadRack',
+      {
+        live: state.rackLiveTotal,
+        blank: state.rackBlankTotal,
+        next: nextName,
+      },
+      rng
+    ),
+  };
+}
+
+/**
+ * Fires the shotgun. BOTH blank and live shells ALWAYS pass turn to the next alive player
+ * (unless the next player is Handcuffed).
+ * `target` can be `'self'`, `'opponent'` (next alive opponent), or an explicit `PlayerSeat` index.
+ */
+export function shootShotgun(
+  state: GameState,
+  actorUserId: string,
+  target: 'self' | 'opponent' | PlayerSeat,
+  rng: () => number = Math.random
+): ActionResult {
+  if (state.phase !== 'playing') {
+    return { ok: false, error: 'Trận đấu chưa bắt đầu hoặc đã kết thúc.', state };
+  }
+  if (state.pendingTransition) {
+    return { ok: false, error: 'Đang nạp băng đạn mới, đợi một chút!', state };
+  }
+
+  const actorSeat = getPlayerSeatById(state, actorUserId);
+  if (actorSeat === null) {
+    return { ok: false, error: 'Bạn không phải người chơi trong bàn này!', state };
+  }
+  if (actorSeat !== state.currentTurn) {
+    return {
+      ok: false,
+      error: `Chưa tới lượt bạn! Hiện tại ${state.players[state.currentTurn].name} đang cầm súng.`,
+      state,
+    };
+  }
+  if (state.chamber.length === 0) {
+    startRoundRack(state, rng, false);
+  }
+
+  state.pendingAdrenaline = false;
+  let targetSeat: PlayerSeat;
+  if (target === 'self') {
+    targetSeat = actorSeat;
+  } else if (target === 'opponent') {
+    targetSeat = getNextAliveSeat(state, actorSeat);
+  } else {
+    if (
+      target < 0 ||
+      target >= state.players.length ||
+      !state.players[target].id ||
+      state.players[target].hp <= 0
+    ) {
+      return { ok: false, error: 'Mục tiêu đó đã bị loại hoặc không hợp lệ!', state };
+    }
+    targetSeat = target;
+  }
+
+  const isSelf = targetSeat === actorSeat;
+  const actor = state.players[actorSeat];
+  const victim = state.players[targetSeat];
+
+  const shell = state.chamber.shift()!;
+  state.spentShells.push(shell);
+
+  const wasSawed = state.barrelSawed;
+  const damage = shell === 'live' ? (wasSawed ? 2 : 1) : 0;
+  state.barrelSawed = false;
+
+  let ttsNarration = '';
+  if (shell === 'live') {
+    victim.hp = Math.max(0, victim.hp - damage);
+    syncWireCutFlags(state);
+    const quip = isSelf
+      ? pickRandom(LIVE_HIT_SELF_QUIPS, rng)
+      : pickRandom(LIVE_HIT_OPPONENT_QUIPS, rng);
+    const sawTag = wasSawed ? ' [X2]' : '';
+    state.feed = pushFeed(
+      state.feed,
+      `[ĐÙNG${sawTag}] ${actor.name} bắn ${isSelf ? 'CHÍNH MÌNH' : victim.name} (-${damage} tim): ${quip}`
+    );
+    if (isSelf) {
+      ttsNarration = pickTts('liveHitSelf', { actor: actor.name, dmg: damage }, rng);
+    } else if (wasSawed) {
+      ttsNarration = pickTts(
+        'liveHitOpponentX2',
+        { actor: actor.name, victim: victim.name, dmg: damage },
+        rng
+      );
+    } else {
+      ttsNarration = pickTts(
+        'liveHitOpponent',
+        { actor: actor.name, victim: victim.name, dmg: damage },
+        rng
+      );
+    }
+  } else {
+    if (isSelf) {
+      state.feed = pushFeed(
+        state.feed,
+        `[TẠCH] ${actor.name} tự bắn mình: ${pickRandom(BLANK_SELF_QUIPS, rng)}`
+      );
+      ttsNarration = pickTts('blankSelf', { actor: actor.name }, rng);
+    } else {
+      state.feed = pushFeed(
+        state.feed,
+        `[TẠCH] ${actor.name} bắn ${victim.name}: ${pickRandom(BLANK_OPPONENT_QUIPS, rng)}`
+      );
+      ttsNarration = pickTts(
+        'blankOpponent',
+        { actor: actor.name, victim: victim.name },
+        rng
+      );
+    }
+  }
+
+  state.lastVisual = {
+    kind: shell === 'live' ? 'fire_live' : 'fire_blank',
+    actorSeat,
+    targetSeat,
+    shellResult: shell,
+    damageDealt: damage,
+    sawed: wasSawed,
+    seq: state.lastVisual.seq + 1,
+  };
+
+  const post = checkPostActionOutcome(state, targetSeat, rng);
+  const queuedTransition = ((s: GameState) => s.pendingTransition)(state);
+
+  if (post.eventType === 'finished') {
+    const winName = state.players[state.winnerSeat ?? 0].name;
+    const loseName = state.players[state.loserSeat ?? 1]?.name ?? 'đối thủ';
+    const pen = state.penalty ? ` Hình phạt cho ${loseName}: ${state.penalty.title}.` : '';
+    ttsNarration = `${ttsNarration} ${pickTts('victory', { winner: winName }, rng)}${pen}`;
+  } else if (post.eventType === 'next_round') {
+    // Next-round TTS will fire during the dedicated Round Clear + Reload cutscene!
+    const rw = queuedTransition?.roundWinnerName ?? actor.name;
+    ttsNarration = `${ttsNarration} ${rw} đã hạ gục đối thủ kết thúc hiệp ${state.round}!`;
+  } else {
+    if (post.eliminatedName && post.aliveLeft) {
+      ttsNarration = `${ttsNarration} ${pickTts(
+        'eliminated',
+        { victim: post.eliminatedName, alive: post.aliveLeft },
+        rng
+      )}`;
+    }
+    const turnRes = advanceTurn(state, rng);
+    if (queuedTransition) {
+      queuedTransition.nextStarterSeat = state.currentTurn;
+      // Reload rack TTS will play right during the dedicated Reload Shuffle GIF!
+    } else if (turnRes.cuffedVictimName) {
+      ttsNarration = `${ttsNarration} ${pickTts(
+        'cuffedSkip',
+        {
+          victim: turnRes.cuffedVictimName,
+          actor: state.players[state.currentTurn].name,
+        },
+        rng
+      )}`;
+    } else {
+      ttsNarration = `${ttsNarration} ${pickTts(
+        'turnNext',
+        { next: state.players[state.currentTurn].name },
+        rng
+      )}`;
+    }
+  }
+
+  state.updatedAt = Date.now();
+  const hasPendingTransition = Boolean(queuedTransition);
+  const triggerDealerTurn =
+    !hasPendingTransition &&
+    state.phase === 'playing' &&
+    state.players[state.currentTurn].isBot;
+
+  return {
+    ok: true,
+    state,
+    triggerDealerTurn,
+    hasPendingTransition,
+    soundEffect: shell === 'live' ? 'live_shot' : 'blank_shot',
+    // Synced precisely with the 13.3fps GIF aim phase (~600ms) so sound hits on muzzle blast / click!
+    soundDelayMs: 600,
+    ttsNarration,
+  };
+}
+
+export function useItem(
+  state: GameState,
+  actorUserId: string,
+  itemId: ItemId,
+  opts?: {
+    stealItemId?: ItemId;
+    stealFromSeat?: PlayerSeat;
+    targetSeat?: PlayerSeat;
+    fromAdrenaline?: boolean;
+    rng?: () => number;
+  }
+): ActionResult {
+  const rng = opts?.rng ?? Math.random;
+
+  if (state.phase !== 'playing') {
+    return { ok: false, error: 'Trận đấu chưa diễn ra hoặc đã kết thúc.', state };
+  }
+  if (state.pendingTransition) {
+    return { ok: false, error: 'Đang nạp băng đạn mới, đợi một chút!', state };
+  }
+
+  const actorSeat = getPlayerSeatById(state, actorUserId);
+  if (actorSeat === null) {
+    return { ok: false, error: 'Bạn không phải người chơi trong bàn này.', state };
+  }
+  if (actorSeat !== state.currentTurn) {
+    return {
+      ok: false,
+      error: `Đợi chút! Đang là lượt của ${state.players[state.currentTurn].name}.`,
+      state,
+    };
+  }
+
+  const actor = state.players[actorSeat];
+  const oppSeat =
+    opts?.targetSeat !== undefined &&
+    opts.targetSeat !== actorSeat &&
+    state.players[opts.targetSeat]?.hp > 0
+      ? opts.targetSeat
+      : getNextAliveSeat(state, actorSeat);
+  const opponent = state.players[oppSeat];
+
+  if (actor.jammed && !opts?.fromAdrenaline) {
+    return {
+      ok: false,
+      error: 'Túi đồ của bạn đang bị PHÁ SÓNG lượt này — buộc phải bóp cò tay không!',
+      state,
+    };
+  }
+
+  if (!opts?.fromAdrenaline) {
+    const idx = actor.items.indexOf(itemId);
+    if (idx === -1) {
+      return {
+        ok: false,
+        error: `Bạn không còn món ${ITEM_CATALOG[itemId].name} nào trên bàn.`,
+        state,
+      };
+    }
+
+    if (itemId === 'handsaw' && state.barrelSawed) {
+      return { ok: false, error: 'Nòng súng đã cưa sẵn rồi, cưa nữa mất luôn khẩu súng!', state };
+    }
+    if (itemId === 'handcuffs' && opponent.cuffed) {
+      return { ok: false, error: `${opponent.name} đang bị còng sẵn rồi!`, state };
+    }
+    if (itemId === 'jammer' && opponent.jammed) {
+      return { ok: false, error: `${opponent.name} đang bị phá sóng rồi!`, state };
+    }
+    if (itemId === 'cigarettes' && actor.wiresCut) {
+      return {
+        ok: false,
+        error: 'Dây kích tim đã bị CẮT ở chế độ Sinh Tử — thuốc lá không thể hồi máu nữa!',
+        state,
+      };
+    }
+    if (itemId === 'adrenaline') {
+      const aliveOpps = getAliveOpponents(state, actorSeat);
+      const hasStealable = aliveOpps.some((op) =>
+        op.items.some((i) => i !== 'adrenaline')
+      );
+      if (!hasStealable) {
+        return {
+          ok: false,
+          error: 'Không có đối thủ nào có vật phẩm để cướp bằng Adrenaline!',
+          state,
+        };
+      }
+      if (!opts?.stealItemId) {
+        state.pendingAdrenaline = true;
+        state.updatedAt = Date.now();
+        return { ok: true, state };
+      }
+    }
+
+    actor.items.splice(idx, 1);
+  }
+
+  let privateIntel: PrivateIntel | undefined;
+  let ejectedShell: ShellType | undefined;
+  let healDelta: number | undefined;
+  let soundEffect: 'live_shot' | 'blank_shot' | 'reload' | undefined;
+  let soundDelayMs: number | undefined;
+  let ttsNarration = '';
+  let possibleDeathSeat: PlayerSeat | undefined;
+
+  switch (itemId) {
+    case 'magnifying_glass': {
+      const nextShell = state.chamber[0];
+      const label = nextShell === 'live' ? 'ĐẠN ĐỎ (ĐẠN THẬT)' : 'ĐẠN XANH (ĐẠN GIẢ)';
+      state.feed = pushFeed(
+        state.feed,
+        `[KÍNH LÚP] ${actor.name} soi kín viên đạn đang nằm trong nòng...`
+      );
+      ttsNarration = pickTts('itemMag', { actor: actor.name }, rng);
+      privateIntel = {
+        recipientId: actor.id,
+        kind: 'magnifying_glass',
+        title: 'KẾT QUẢ SOI KÍNH LÚP',
+        summary: `Viên đạn đang lên nòng (#1) là: ${label}`,
+        shellType: nextShell,
+        shellPosition: 1,
+        totalRemaining: state.chamber.length,
+      };
+      break;
+    }
+
+    case 'handsaw': {
+      state.barrelSawed = true;
+      state.feed = pushFeed(
+        state.feed,
+        `[CƯA NÒNG] ${actor.name} cưa cụt nòng súng — phát tới X2 SÁT THƯƠNG!`
+      );
+      ttsNarration = pickTts('itemSaw', { actor: actor.name }, rng);
+      break;
+    }
+
+    case 'beer': {
+      const ejected = state.chamber.shift();
+      soundEffect = 'reload';
+      soundDelayMs = 240;
+      if (ejected) {
+        ejectedShell = ejected;
+        state.spentShells.push(ejected);
+        const shellLabel = ejected === 'live' ? 'ĐẠN ĐỎ' : 'ĐẠN XANH';
+        state.feed = pushFeed(
+          state.feed,
+          `[BIA HƠI] ${actor.name} nốc bia, kéo cò xả bỏ 1 viên ${shellLabel}!`
+        );
+        ttsNarration = pickTts(
+          'itemBeer',
+          {
+            actor: actor.name,
+            shell: ejected === 'live' ? 'đạn đỏ' : 'đạn xanh',
+          },
+          rng
+        );
+      }
+      break;
+    }
+
+    case 'cigarettes': {
+      if (!actor.wiresCut && actor.hp < actor.maxHp) {
+        actor.hp += 1;
+        healDelta = 1;
+        state.feed = pushFeed(
+          state.feed,
+          `[THUỐC LÁ] ${actor.name} rít hơi thuốc, hồi +1 tim (${actor.hp}/${actor.maxHp}).`
+        );
+        ttsNarration = pickTts('itemCigHeal', { actor: actor.name }, rng);
+      } else {
+        healDelta = 0;
+        state.feed = pushFeed(
+          state.feed,
+          `[THUỐC LÁ] ${actor.name} châm thuốc hút cho ngầu (máu đang đầy ${actor.hp}/${actor.maxHp}).`
+        );
+        ttsNarration = pickTts('itemCigFull', { actor: actor.name }, rng);
+      }
+      break;
+    }
+
+    case 'handcuffs': {
+      opponent.cuffed = true;
+      state.feed = pushFeed(
+        state.feed,
+        `[CÒNG TAY] ${actor.name} còng tay ${opponent.name} — mất trắng lượt kế tiếp!`
+      );
+      ttsNarration = pickTts(
+        'itemCuffs',
+        { actor: actor.name, victim: opponent.name },
+        rng
+      );
+      break;
+    }
+
+    case 'burner_phone': {
+      state.feed = pushFeed(
+        state.feed,
+        `[ĐT CÙI] ${actor.name} áp Điện Thoại Cùi lên tai nghe giọng bí ẩn báo mật...`
+      );
+      ttsNarration = pickTts('itemPhone', { actor: actor.name }, rng);
+      const targetIdx =
+        state.chamber.length <= 1
+          ? 0
+          : 1 + Math.floor(rng() * (state.chamber.length - 1));
+      const shellType = state.chamber[targetIdx];
+      const pos = targetIdx + 1;
+      const label = shellType === 'live' ? 'ĐẠN ĐỎ (THẬT!)' : 'ĐẠN XANH (GIẢ!)';
+      privateIntel = {
+        recipientId: actor.id,
+        kind: 'burner_phone',
+        title: 'TÍN HIỆU ĐIỆN THOẠI CÙI',
+        summary:
+          pos === 1
+            ? `Giọng thì thầm: "Chỉ còn 1 viên cuối (#1)... là ${label}."`
+            : `Giọng thì thầm: "Viên thứ #${pos} tính từ nòng... là ${label}."`,
+        shellType,
+        shellPosition: pos,
+        totalRemaining: state.chamber.length,
+      };
+      break;
+    }
+
+    case 'inverter': {
+      if (state.chamber.length > 0) {
+        state.chamber[0] = state.chamber[0] === 'live' ? 'blank' : 'live';
+      }
+      state.feed = pushFeed(
+        state.feed,
+        `[ĐẢO CỰC] ${actor.name} gạt công tắc Bộ Đảo Cực — viên trong nòng đã bị tráo!`
+      );
+      ttsNarration = pickTts('itemInverter', { actor: actor.name }, rng);
+      privateIntel = {
+        recipientId: actor.id,
+        kind: 'inverter',
+        title: 'BỘ ĐẢO CỰC ĐÃ KÍCH HOẠT',
+        summary: 'Viên đạn trong nòng vừa đảo ngược kín (Đỏ <-> Xanh). Nhớ kỹ trước khi bóp cò!',
+        totalRemaining: state.chamber.length,
+      };
+      break;
+    }
+
+    case 'expired_meds': {
+      const lucky = rng() < 0.5;
+      if (lucky) {
+        const before = actor.hp;
+        if (!actor.wiresCut) {
+          actor.hp = Math.min(actor.maxHp, actor.hp + 2);
+        }
+        healDelta = actor.hp - before;
+        state.feed = pushFeed(
+          state.feed,
+          `[THUỐC QUÁ ĐÁT] ${actor.name} hên vãi! Hồi +${healDelta} tim (${actor.hp}/${actor.maxHp}).`
+        );
+        ttsNarration = pickTts(
+          'itemMedsHeal',
+          { actor: actor.name, heal: healDelta },
+          rng
+        );
+      } else {
+        actor.hp = Math.max(0, actor.hp - 1);
+        syncWireCutFlags(state);
+        healDelta = -1;
+        possibleDeathSeat = actorSeat;
+        state.feed = pushFeed(
+          state.feed,
+          `[THUỐC QUÁ ĐÁT] ${actor.name} ăn phải thuốc mốc — ngộ độc mất -1 tim!`
+        );
+        ttsNarration = pickTts('itemMedsPoison', { actor: actor.name }, rng);
+      }
+      break;
+    }
+
+    case 'jammer': {
+      opponent.jammed = true;
+      state.feed = pushFeed(
+        state.feed,
+        `[PHÁ SÓNG] ${actor.name} bật EMP! ${opponent.name} bị khóa toàn bộ đồ lượt tới.`
+      );
+      ttsNarration = pickTts(
+        'itemJammer',
+        { actor: actor.name, victim: opponent.name },
+        rng
+      );
+      break;
+    }
+
+    case 'adrenaline': {
+      const targetId = opts?.stealItemId!;
+      const victimPlayer =
+        opts?.stealFromSeat !== undefined &&
+        state.players[opts.stealFromSeat]?.hp > 0
+          ? state.players[opts.stealFromSeat]
+          : getAliveOpponents(state, actorSeat).find((op) =>
+              op.items.includes(targetId)
+            ) ?? opponent;
+
+      const oppIdx = victimPlayer.items.indexOf(targetId);
+      if (oppIdx === -1 || targetId === 'adrenaline') {
+        actor.items.push('adrenaline');
+        state.pendingAdrenaline = false;
+        return { ok: false, error: 'Món đồ đó không còn trên bàn đối thủ!', state };
+      }
+      victimPlayer.items.splice(oppIdx, 1);
+      state.pendingAdrenaline = false;
+      state.feed = pushFeed(
+        state.feed,
+        `[ADRENALINE] ${actor.name} giật phăng ${ITEM_CATALOG[targetId].name} của ${victimPlayer.name}!`
+      );
+      const stolenRes = useItem(state, actorUserId, targetId, {
+        fromAdrenaline: true,
+        targetSeat: victimPlayer.seat,
+        rng,
+      });
+      if (stolenRes.ok) {
+        const prefixTts = pickTts(
+          'itemAdrenaline',
+          {
+            actor: actor.name,
+            victim: victimPlayer.name,
+            item: ITEM_CATALOG[targetId].name,
+          },
+          rng
+        );
+        stolenRes.ttsNarration = stolenRes.ttsNarration
+          ? `${prefixTts} ${stolenRes.ttsNarration}`
+          : prefixTts;
+      }
+      return stolenRes;
+    }
+  }
+
+  state.lastVisual = {
+    kind: 'item_use',
+    actorSeat,
+    targetSeat: oppSeat,
+    itemUsed: itemId,
+    ejectedShell,
+    healDelta,
+    seq: state.lastVisual.seq + 1,
+  };
+
+  const post = checkPostActionOutcome(state, possibleDeathSeat, rng);
+  if (post.eventType === 'finished') {
+    const winName = state.players[state.winnerSeat ?? 0].name;
+    ttsNarration = `${ttsNarration} ${pickTts('victory', { winner: winName }, rng)}`;
+  } else if (post.eventType === 'none' && possibleDeathSeat === actorSeat && actor.hp <= 0) {
+    // Actor died from expired meds in 3-4 player mode -> pass turn to next alive player
+    advanceTurn(state, rng);
+  }
+
+  state.updatedAt = Date.now();
+  const hasPendingTransition = Boolean(state.pendingTransition);
+  const triggerDealerTurn =
+    !hasPendingTransition &&
+    state.phase === 'playing' &&
+    state.players[state.currentTurn].isBot;
+
+  return {
+    ok: true,
+    state,
+    privateIntel,
+    triggerDealerTurn,
+    hasPendingTransition,
+    soundEffect,
+    soundDelayMs,
+    ttsNarration,
+  };
+}
+
+export function getRemainingCounts(state: GameState): {
+  total: number;
+  live: number;
+  blank: number;
+} {
+  let live = 0;
+  let blank = 0;
+  for (const s of state.chamber) {
+    if (s === 'live') live++;
+    else blank++;
+  }
+  return { total: state.chamber.length, live, blank };
+}
