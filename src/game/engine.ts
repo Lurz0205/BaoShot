@@ -72,7 +72,6 @@ export function getRoundConfig(
   itemsPerReload: number;
   minShells: number;
   maxShells: number;
-  wireCutThreshold: number;
 } {
   // Strictly enforce 3..7 shells across ALL modes, rounds, and player counts!
   if (maxRounds === 1) {
@@ -82,7 +81,6 @@ export function getRoundConfig(
       itemsPerReload: 2,
       minShells: isMulti3Plus ? 5 : 4,
       maxShells: isMulti3Plus ? 7 : 6,
-      wireCutThreshold: 1,
     };
   }
 
@@ -93,7 +91,6 @@ export function getRoundConfig(
       itemsPerReload: 1,
       minShells: isMulti3Plus ? 4 : 3,
       maxShells: isMulti3Plus ? 6 : 5,
-      wireCutThreshold: 0,
     };
   }
   if (round === 2) {
@@ -102,7 +99,6 @@ export function getRoundConfig(
       itemsPerReload: 2,
       minShells: isMulti3Plus ? 5 : 4,
       maxShells: isMulti3Plus ? 7 : 6,
-      wireCutThreshold: 0,
     };
   }
   return {
@@ -110,7 +106,6 @@ export function getRoundConfig(
     itemsPerReload: 3,
     minShells: 5,
     maxShells: 7,
-    wireCutThreshold: 2,
   };
 }
 
@@ -167,16 +162,6 @@ function dealItemsToPlayer(
     added.push(picked);
   }
   return added;
-}
-
-function syncWireCutFlags(state: GameState): void {
-  const cfg = getRoundConfig(state.round, state.maxRounds, state.players.length);
-  if (cfg.wireCutThreshold <= 0) return;
-  for (const p of state.players) {
-    if (p.hp <= cfg.wireCutThreshold && p.hp > 0) {
-      p.wiresCut = true;
-    }
-  }
 }
 
 export function getReadyCount(state: GameState): number {
@@ -258,7 +243,6 @@ export function createMatch(opts: CreateMatchOptions): GameState {
     items: [],
     cuffed: false,
     jammed: false,
-    wiresCut: false,
     roundsWon: 0,
   });
 
@@ -277,7 +261,6 @@ export function createMatch(opts: CreateMatchOptions): GameState {
       items: [],
       cuffed: false,
       jammed: false,
-      wiresCut: false,
       roundsWon: 0,
     });
   } else if (opts.mode === 'pvp') {
@@ -295,7 +278,6 @@ export function createMatch(opts: CreateMatchOptions): GameState {
       items: [],
       cuffed: false,
       jammed: false,
-      wiresCut: false,
       roundsWon: 0,
     });
   } else {
@@ -315,7 +297,6 @@ export function createMatch(opts: CreateMatchOptions): GameState {
         items: [],
         cuffed: false,
         jammed: false,
-        wiresCut: false,
         roundsWon: 0,
       });
     }
@@ -382,7 +363,13 @@ export function startRoundRack(
       p.items = [];
       p.cuffed = false;
       p.jammed = false;
-      p.wiresCut = false;
+    }
+  } else {
+    // Expire any unused Cigarettes whenever the rack resets/reloads
+    for (const p of state.players) {
+      if (p.items.length > 0) {
+        p.items = p.items.filter((id) => id !== 'cigarettes');
+      }
     }
   }
 
@@ -857,12 +844,14 @@ export function applyPendingTransition(
   }
 
   // Reload new rack within the same round
+  const hadCigarettes = state.players.some((p) => p.items.includes('cigarettes'));
   const dealtItems = startRoundRack(state, rng, false);
   const nextName = state.players[state.currentTurn].name;
   const totalShells = state.chamber.length;
+  const cigNote = hadCigarettes ? ' Thuốc Lá chưa dùng đã tự mất đi.' : '';
   state.feed = pushFeed(
     state.feed,
-    `Băng đạn đã hết. Bàn phát thêm đồ và nạp ${totalShells} viên mới. Tới lượt ${nextName}.`
+    `Băng đạn đã hết.${cigNote} Bàn phát thêm đồ và nạp ${totalShells} viên mới. Tới lượt ${nextName}.`
   );
   state.lastVisual = {
     kind: 'reload',
@@ -1067,7 +1056,6 @@ export function shootShotgun(
   let ttsNarration = '';
   if (shell === 'live') {
     victim.hp = Math.max(0, victim.hp - damage);
-    syncWireCutFlags(state);
     const quip = isSelf
       ? pickRandom(LIVE_HIT_SELF_QUIPS, rng)
       : pickRandom(LIVE_HIT_OPPONENT_QUIPS, rng);
@@ -1335,13 +1323,6 @@ export function useItem(
         state,
       };
     }
-    if (itemId === 'cigarettes' && actor.wiresCut) {
-      return {
-        ok: false,
-        error: 'Bạn đang bị Khóa Máu nên Thuốc Lá không thể hồi tim được nữa. Hãy chọn món đồ khác hoặc bắn.',
-        state,
-      };
-    }
     if (itemId === 'adrenaline') {
       const aliveOpps = getAliveOpponents(state, actorSeat);
       const hasStealable = aliveOpps.some((op) =>
@@ -1436,7 +1417,7 @@ export function useItem(
     case 'cigarettes': {
       soundEffect = 'item_cigarettes';
       soundDelayMs = 1400;
-      if (!actor.wiresCut && actor.hp < actor.maxHp) {
+      if (actor.hp < actor.maxHp) {
         actor.hp += 1;
         healDelta = 1;
         state.feed = pushFeed(
@@ -1528,13 +1509,9 @@ export function useItem(
       const lucky = rng() < 0.5;
       if (lucky) {
         const before = actor.hp;
-        if (!actor.wiresCut) {
-          actor.hp = Math.min(actor.maxHp, actor.hp + 2);
-        }
+        actor.hp = Math.min(actor.maxHp, actor.hp + 2);
         healDelta = actor.hp - before;
-        const healText = actor.wiresCut
-          ? `${actor.name} dùng Thuốc Hết Hạn. Không bị trừ tim nhưng vì đang bị Khóa Máu nên vẫn còn ${actor.hp} tim.`
-          : `${actor.name} dùng Thuốc Hết Hạn và gặp may, hồi ${healDelta} tim và hiện có ${actor.hp}/${actor.maxHp} tim.`;
+        const healText = `${actor.name} dùng Thuốc Hết Hạn và gặp may, hồi ${healDelta} tim và hiện có ${actor.hp}/${actor.maxHp} tim.`;
         state.feed = pushFeed(state.feed, healText);
         ttsNarration = pickTts(
           'itemMedsHeal',
@@ -1543,7 +1520,6 @@ export function useItem(
         );
       } else {
         actor.hp = Math.max(0, actor.hp - 1);
-        syncWireCutFlags(state);
         healDelta = -1;
         possibleDeathSeat = actorSeat;
         state.feed = pushFeed(

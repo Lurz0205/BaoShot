@@ -221,9 +221,6 @@ function getSelectOptionDescription(id: ItemId): string {
   if (id === 'burner_phone') {
     return 'Bạn biết màu một viên ngẫu nhiên phía sau trong băng đạn. Chỉ mình bạn thấy.';
   }
-  if (id === 'expired_meds') {
-    return '50% cơ hội hồi 2 tim, 50% mất 1 tim. Khi Khóa Máu không hồi được nữa.';
-  }
   return full.slice(0, 95);
 }
 
@@ -287,9 +284,6 @@ export function buildBoardPayloadWithMeta(
 ): { payload: BoardMessagePayload; media: RenderedBoardMedia } {
   const media = renderGameBoard(state, { forceStatic: opts?.forceStatic });
   const file = new AttachmentBuilder(media.buffer, { name: media.filename });
-  const isHealthLocked =
-    (state.round >= 3 || state.maxRounds === 1) &&
-    state.players.some((p) => p.wiresCut);
 
   const activePlayer = state.players[state.currentTurn] ?? state.players[0];
   const rem = getRemainingCounts(state);
@@ -394,8 +388,8 @@ export function buildBoardPayloadWithMeta(
     // while a play-once animation GIF is playing (`lockControls === true`) so nothing leaks before the GIF plays out!
     const titlePrefix =
       state.maxRounds === 1
-        ? `TRẬN 1 HIỆP${isHealthLocked ? ' · KHÓA MÁU' : ''}`
-        : `HIỆP ${state.round}/${state.maxRounds}${isHealthLocked ? ' · KHÓA MÁU' : ''}`;
+        ? 'TRẬN 1 HIỆP'
+        : `HIỆP ${state.round}/${state.maxRounds}`;
 
     if (opts?.lockControls) {
       const vis = state.lastVisual;

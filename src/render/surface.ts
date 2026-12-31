@@ -276,6 +276,80 @@ export class PixelSurface {
     }
   }
 
+  /**
+   * Nearest-neighbor rotated sprite blit centered at (cx, cy).
+   * Keeps pixel art crisp with zero blurry filtering.
+   */
+  blitCenteredRotated(
+    sprite: SpriteData,
+    cx: number,
+    cy: number,
+    angleRad: number,
+    scale = 1
+  ): void {
+    if (Math.abs(angleRad) < 0.001) {
+      this.blitCentered(sprite, cx, cy, scale);
+      return;
+    }
+    if (scale <= 0) return;
+
+    const sw = sprite.width;
+    const sh = sprite.height;
+    const cos = Math.cos(angleRad);
+    const sin = Math.sin(angleRad);
+    const absCos = Math.abs(cos);
+    const absSin = Math.abs(sin);
+    const halfW = (sw * scale) * 0.5;
+    const halfH = (sh * scale) * 0.5;
+
+    const boundW = Math.ceil(halfW * absCos + halfH * absSin) + 1;
+    const boundH = Math.ceil(halfW * absSin + halfH * absCos) + 1;
+
+    const x0 = Math.max(0, Math.floor(cx - boundW));
+    const y0 = Math.max(0, Math.floor(cy - boundH));
+    const x1 = Math.min(this.width, Math.ceil(cx + boundW));
+    const y1 = Math.min(this.height, Math.ceil(cy + boundH));
+    if (x0 >= x1 || y0 >= y1) return;
+
+    const invScale = 1 / scale;
+    const halfSw = sw * 0.5;
+    const halfSh = sh * 0.5;
+    const src = sprite.data;
+    const dst = this.data;
+    const dstW = this.width;
+
+    for (let py = y0; py < y1; py++) {
+      const dy = (py + 0.5 - cy) * invScale;
+      const dySin = dy * sin;
+      const dyCos = dy * cos;
+      let di = (py * dstW + x0) * 4;
+      for (let px = x0; px < x1; px++) {
+        const dx = (px + 0.5 - cx) * invScale;
+        const sx = Math.floor(dx * cos + dySin + halfSw);
+        const sy = Math.floor(-dx * sin + dyCos + halfSh);
+        if (sx >= 0 && sx < sw && sy >= 0 && sy < sh) {
+          const si = (sy * sw + sx) * 4;
+          const sa = src[si + 3];
+          if (sa >= 16) {
+            if (sa === 255) {
+              dst[di] = src[si];
+              dst[di + 1] = src[si + 1];
+              dst[di + 2] = src[si + 2];
+              dst[di + 3] = 255;
+            } else {
+              const inv = 255 - sa;
+              dst[di] = (src[si] * sa + dst[di] * inv) >> 8;
+              dst[di + 1] = (src[si + 1] * sa + dst[di + 1] * inv) >> 8;
+              dst[di + 2] = (src[si + 2] * sa + dst[di + 2] * inv) >> 8;
+              dst[di + 3] = 255;
+            }
+          }
+        }
+        di += 4;
+      }
+    }
+  }
+
   text(
     str: string,
     x: number,

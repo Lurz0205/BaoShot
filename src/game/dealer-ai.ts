@@ -52,12 +52,12 @@ export function decideDealerMove(
   const has = (id: ItemId) => canUseItems && dealer.items.includes(id);
 
   // 1) Heal if injured and cigarettes available
-  if (has('cigarettes') && !dealer.wiresCut && dealer.hp < dealer.maxHp) {
+  if (has('cigarettes') && dealer.hp < dealer.maxHp) {
     return { type: 'item', itemId: 'cigarettes' };
   }
 
   // 2) Desperate expired meds if low HP
-  if (has('expired_meds') && !dealer.wiresCut && dealer.hp <= 2 && dealer.hp + 2 <= dealer.maxHp) {
+  if (has('expired_meds') && dealer.hp <= 2 && dealer.hp + 2 <= dealer.maxHp) {
     return { type: 'item', itemId: 'expired_meds' };
   }
 
@@ -106,7 +106,7 @@ export function decideDealerMove(
     ];
     for (const wanted of priority) {
       if (human.items.includes(wanted)) {
-        if (wanted === 'cigarettes' && (dealer.hp >= dealer.maxHp || dealer.wiresCut)) {
+        if (wanted === 'cigarettes' && dealer.hp >= dealer.maxHp) {
           continue;
         }
         if (wanted === 'handsaw' && state.barrelSawed) continue;

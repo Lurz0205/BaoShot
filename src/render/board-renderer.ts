@@ -6,7 +6,7 @@ import {
   type PlayerSeat,
   type PrivateIntel,
 } from '../game/types';
-import { getReadyCount, getRemainingCounts } from '../game/engine';
+import { getNextAliveSeat, getReadyCount, getRemainingCounts } from '../game/engine';
 import {
   RANK_TIERS,
   getRankTierById,
@@ -122,6 +122,77 @@ function getSeatAnchor(
   return coords[seat % 4];
 }
 
+interface ShotgunAim {
+  pointLeft: boolean;
+  angleRad: number;
+  dirX: number;
+  dirY: number;
+  gunBaseX: number;
+  gunBaseY: number;
+  gunScale: number;
+  muzzleX: number;
+  muzzleY: number;
+}
+
+const MULTI_SHOTGUN_TILT_RAD = 0.48; // ~27.5 deg diagonal aim straight toward each corner panel
+
+/**
+ * Computes exact shotgun orientation, pivot, and muzzle coordinates toward `targetSeat`.
+ * - 1v1 (2 players): classic horizontal left/right aim.
+ * - Multiplayer (3-4 players): diagonal 4-corner aim matching Seat 0 (TL), Seat 1 (TR), Seat 2 (BL), Seat 3 (BR).
+ */
+function getShotgunAimForSeat(state: GameState, targetSeat: PlayerSeat): ShotgunAim {
+  if (state.players.length <= 2) {
+    const pointLeft = targetSeat === 0;
+    const dirX = pointLeft ? -1 : 1;
+    return {
+      pointLeft,
+      angleRad: 0,
+      dirX,
+      dirY: 0,
+      gunBaseX: 160,
+      gunBaseY: 88,
+      gunScale: 1,
+      muzzleX: pointLeft ? 104 : 216,
+      muzzleY: 85,
+    };
+  }
+
+  const slot = ((targetSeat % 4) + 4) % 4;
+  const pointLeft = slot === 0 || slot === 2;
+  const isTop = slot === 0 || slot === 1;
+  // Right-facing sprite tilts negative for UP-RIGHT, positive for DOWN-RIGHT.
+  // Left-facing sprite (*_left, upright) tilts positive for UP-LEFT, negative for DOWN-LEFT.
+  const angleRad = pointLeft
+    ? isTop
+      ? MULTI_SHOTGUN_TILT_RAD
+      : -MULTI_SHOTGUN_TILT_RAD
+    : isTop
+      ? -MULTI_SHOTGUN_TILT_RAD
+      : MULTI_SHOTGUN_TILT_RAD;
+
+  const cos = Math.cos(MULTI_SHOTGUN_TILT_RAD);
+  const sin = Math.sin(MULTI_SHOTGUN_TILT_RAD);
+  const dirX = pointLeft ? -cos : cos;
+  const dirY = isTop ? -sin : sin;
+  const gunBaseX = 160;
+  const gunBaseY = 92;
+  const gunScale = 0.88;
+  const muzzleDist = 47;
+
+  return {
+    pointLeft,
+    angleRad,
+    dirX,
+    dirY,
+    gunBaseX,
+    gunBaseY,
+    gunScale,
+    muzzleX: Math.round(gunBaseX + dirX * muzzleDist),
+    muzzleY: Math.round(gunBaseY + dirY * muzzleDist),
+  };
+}
+
 function drawFighterHud2P(
   surface: PixelSurface,
   sprites: SpriteLibrary,
@@ -144,14 +215,12 @@ function drawFighterHud2P(
       ? COL_DANGER_RED
       : isTurn
         ? COL_CRT_GREEN
-        : player.wiresCut
-          ? COL_DANGER_RED
-          : COL_BORDER_STEEL;
+        : COL_BORDER_STEEL;
 
   surface.drawPanel(panelX, panelY, panelW, panelH, {
     bg: COL_PANEL_DARK,
     border: borderCol,
-    accent: isTurn ? COL_CRT_GREEN : player.wiresCut ? COL_DANGER_RED : tierCol,
+    accent: isTurn ? COL_CRT_GREEN : tierCol,
   });
 
   const labelName = truncatePixelText(player.name, panelW - 10, 1);
@@ -226,9 +295,7 @@ function drawFighterHud2P(
   }
 
   const statusY = panelY + 104;
-  if (player.wiresCut && player.hp > 0) {
-    surface.text('KHÓA MÁU!', panelX + panelW / 2, statusY, COL_DANGER_RED, { align: 'center' });
-  } else if (player.cuffed) {
+  if (player.cuffed) {
     surface.text('BỊ CÒNG', panelX + panelW / 2, statusY, COL_AMBER, { align: 'center' });
   } else if (player.jammed) {
     surface.text('PHÁ SÓNG', panelX + panelW / 2, statusY, COL_DANGER_RED, { align: 'center' });
@@ -394,17 +461,15 @@ function drawFighterHudMulti(
   }
 }
 
-function drawTopHeader(surface: PixelSurface, state: GameState, suddenDeath: boolean): void {
+function drawTopHeader(surface: PixelSurface, state: GameState): void {
   surface.fillRect(0, 0, NATIVE_W, 19, [7, 10, 14, 238]);
-  surface.fillRect(0, 19, NATIVE_W, 1, suddenDeath ? COL_DANGER_RED : COL_CRT_GREEN);
+  surface.fillRect(0, 19, NATIVE_W, 1, COL_CRT_GREEN);
 
   const roundLabel =
     state.maxRounds === 1
       ? 'TRẬN 1 HIỆP'
-      : suddenDeath
-        ? `H${state.round}/${state.maxRounds} KHÓA MÁU`
-        : `HIỆP ${state.round}/${state.maxRounds}`;
-  surface.text(roundLabel, 6, 6, suddenDeath ? COL_DANGER_RED : COL_AMBER);
+      : `HIỆP ${state.round}/${state.maxRounds}`;
+  surface.text(roundLabel, 6, 6, COL_AMBER);
 
   const rem = getRemainingCounts(state);
   // Keep Red/Blue counts hidden on HUD so players count shells visually during reload
@@ -519,8 +584,7 @@ function buildPreShotState(
   const restoredPlayers = state.players.map((p) => {
     if (p.seat !== targetSeat || restoredDamage <= 0) return p;
     const preHp = Math.min(p.maxHp, p.hp + restoredDamage);
-    const preWiresCut = preHp > 2 ? false : p.wiresCut;
-    return { ...p, hp: preHp, wiresCut: preWiresCut };
+    return { ...p, hp: preHp };
   });
 
   const lastSpent =
@@ -544,7 +608,9 @@ function buildBaseCombatFrame(
   opts?: {
     hurtSeat?: PlayerSeat;
     aimSeat?: PlayerSeat;
+    gunTargetSeat?: PlayerSeat;
     gunSpriteKey?: string;
+    gunAngleRad?: number;
     gunOffsetX?: number;
     gunOffsetY?: number;
     hideGun?: boolean;
@@ -555,15 +621,10 @@ function buildBaseCombatFrame(
     tickerAccent?: RGBA;
   }
 ): PixelSurface {
-  const suddenDeath =
-    (state.round >= 3 || state.maxRounds === 1) &&
-    state.players.some((p) => p.wiresCut);
-
   const surface = new PixelSurface(NATIVE_W, NATIVE_H, [6, 9, 13, 255]);
-  const bg = suddenDeath ? sprites.bg_table_sudden_death : sprites.bg_table_normal;
-  blitFullBg(surface, bg);
+  blitFullBg(surface, sprites.bg_table_normal);
 
-  drawTopHeader(surface, state, suddenDeath);
+  drawTopHeader(surface, state);
 
   if (state.players.length <= 2) {
     drawFighterHud2P(surface, sprites, state, 0, {
@@ -584,18 +645,27 @@ function buildBaseCombatFrame(
   }
 
   if (!opts?.hideGun) {
+    const defaultTargetSeat =
+      opts?.gunTargetSeat ??
+      (state.players.length <= 2
+        ? state.currentTurn === 0
+          ? 1
+          : 0
+        : getNextAliveSeat(state, state.currentTurn));
+    const aim = getShotgunAimForSeat(state, defaultTargetSeat);
+
     const defaultGunKey = (() => {
-      const pointingLeft = state.currentTurn === 1 || state.currentTurn === 3;
       if (state.barrelSawed) {
-        return pointingLeft ? 'shotgun_sawed_left' : 'shotgun_sawed';
+        return aim.pointLeft ? 'shotgun_sawed_left' : 'shotgun_sawed';
       }
-      return pointingLeft ? 'shotgun_idle_left' : 'shotgun_idle';
+      return aim.pointLeft ? 'shotgun_idle_left' : 'shotgun_idle';
     })();
 
     const gunSprite = sprites[opts?.gunSpriteKey ?? defaultGunKey] ?? sprites.shotgun_idle;
-    const gunCx = 160 + (opts?.gunOffsetX ?? 0);
-    const gunCy = 88 + (opts?.gunOffsetY ?? 0);
-    surface.blitCentered(gunSprite, gunCx, gunCy, state.players.length >= 3 ? 0.92 : 1);
+    const gunCx = aim.gunBaseX + (opts?.gunOffsetX ?? 0);
+    const gunCy = aim.gunBaseY + (opts?.gunOffsetY ?? 0);
+    const gunAngleRad = opts?.gunAngleRad ?? aim.angleRad;
+    surface.blitCenteredRotated(gunSprite, gunCx, gunCy, gunAngleRad, aim.gunScale);
 
     if (state.barrelSawed && sprites.hud_badge_double_dmg) {
       surface.blitCentered(sprites.hud_badge_double_dmg, 160, 46, 1);
@@ -621,7 +691,7 @@ function buildBaseCombatFrame(
   drawBottomTicker(
     surface,
     ticker,
-    opts?.tickerAccent ?? (suddenDeath ? COL_DANGER_RED : COL_CRT_GREEN)
+    opts?.tickerAccent ?? COL_CRT_GREEN
   );
 
   return surface;
@@ -1396,7 +1466,8 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
   const vis = state.lastVisual;
   const targetSeat = vis.targetSeat ?? 1;
   const anchor = getSeatAnchor(state, targetSeat);
-  const pointLeft = anchor.isLeftSide;
+  const aim = getShotgunAimForSeat(state, targetSeat);
+  const pointLeft = aim.pointLeft;
   const dir = pointLeft ? -1 : 1;
   const dmg = vis.damageDealt ?? 1;
   const dmgBanner = vis.sawed ? `TRÚNG ĐỎ! -${dmg} TIM (X2)` : `TRÚNG ĐỎ! -${dmg} TIM`;
@@ -1411,7 +1482,8 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
   const blastGun = pointLeft ? 'shotgun_fire_live_left' : 'shotgun_fire_live';
   const coolGun = pointLeft ? 'shotgun_smoke_cool_left' : 'shotgun_smoke_cool';
 
-  const muzzleX = pointLeft ? 104 : 216;
+  const muzzleX = aim.muzzleX;
+  const muzzleY = aim.muzzleY;
   const victimCx = anchor.cx;
   const victimCy = anchor.cy;
 
@@ -1428,15 +1500,18 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
   // Uses preShotState so portrait NEVER shows skull, HP stays pre-shot, turn stays shooter, and shell color stays hidden!
   for (let f = 0; f < 36; f++) {
     const glideProgress = Math.min(1, f / 18);
-    const glide = Math.round(glideProgress * 10) * dir;
+    const glideDist = glideProgress * 10;
+    const glideX = Math.round(glideDist * aim.dirX);
     const tremorY = f >= 24 ? (f % 2 === 0 ? -1 : 1) : f >= 16 && f % 4 === 0 ? 1 : 0;
+    const glideY = Math.round(glideDist * aim.dirY) + tremorY;
     const banner = f < 16 ? 'ĐANG NHẮM...' : f < 28 ? 'CHUẨN BỊ BẮN...' : 'BÓP CÒ!';
     const bannerColor = f < 24 ? COL_AMBER : COL_DANGER_RED;
     const s = buildBaseCombatFrame(sprites, preShotState, {
       aimSeat: vis.actorSeat,
+      gunTargetSeat: targetSeat,
       gunSpriteKey: aimGun,
-      gunOffsetX: glide,
-      gunOffsetY: tremorY,
+      gunOffsetX: glideX,
+      gunOffsetY: glideY,
       bannerText: banner,
       bannerColor,
       tickerText: aimTicker,
@@ -1455,13 +1530,15 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
   {
     const s = buildBaseCombatFrame(sprites, state, {
       hurtSeat: targetSeat,
+      gunTargetSeat: targetSeat,
       gunSpriteKey: blastGun,
-      gunOffsetX: 7 * dir,
+      gunOffsetX: Math.round(7 * aim.dirX),
+      gunOffsetY: Math.round(7 * aim.dirY),
       bannerText: 'ĐẠN ĐỎ!',
       bannerColor: COL_DANGER_RED,
       tickerAccent: COL_DANGER_RED,
     });
-    s.blitCentered(sprites.vfx_muzzle_1, muzzleX, 85, 1.15);
+    s.blitCentered(sprites.vfx_muzzle_1, muzzleX, muzzleY, 1.15);
     s.fillRect(0, 0, NATIVE_W, NATIVE_H, [255, 245, 210, 95]);
     s.applyCrtScanlines(28);
     frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
@@ -1486,16 +1563,19 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
   ];
   for (let i = 0; i < shakes.length; i++) {
     const [sx, sy, flashAlpha] = shakes[i];
+    const recoil = -8 + (i / 11) * 7;
     let s = buildBaseCombatFrame(sprites, state, {
       hurtSeat: targetSeat,
+      gunTargetSeat: targetSeat,
       gunSpriteKey: i < 8 ? blastGun : coolGun,
-      gunOffsetX: Math.round((-8 + (i / 11) * 7) * dir),
+      gunOffsetX: Math.round(recoil * aim.dirX),
+      gunOffsetY: Math.round(recoil * aim.dirY),
       bannerText: dmgBanner,
       bannerColor: COL_DANGER_RED,
       tickerAccent: COL_DANGER_RED,
     });
     if (i < 6) {
-      s.blitCentered(sprites.vfx_muzzle_2, muzzleX, 85, 1.2 - i * 0.1);
+      s.blitCentered(sprites.vfx_muzzle_2, muzzleX, muzzleY, 1.2 - i * 0.1);
     }
     if (i >= 1) {
       s.blitCentered(sprites.vfx_blood_hit, victimCx, victimCy, 0.85 + Math.min(0.35, i * 0.06));
@@ -1518,10 +1598,13 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
 
   // Phase 4: Frames 49..78 (30 frames = 1500ms) — Slow-motion Red Shell Arc + Floating Damage + Smoke
   for (let i = 0; i < 30; i++) {
+    const recoil = (1 - Math.min(1, i / 12)) * -3;
     const s = buildBaseCombatFrame(sprites, state, {
       hurtSeat: i < 16 ? targetSeat : undefined,
+      gunTargetSeat: targetSeat,
       gunSpriteKey: coolGun,
-      gunOffsetX: Math.round((1 - Math.min(1, i / 12)) * -3 * dir),
+      gunOffsetX: Math.round(recoil * aim.dirX),
+      gunOffsetY: Math.round(recoil * aim.dirY),
       bannerText: dmgBanner,
       bannerColor: COL_DANGER_RED,
       tickerAccent: COL_DANGER_RED,
@@ -1531,8 +1614,8 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
     }
     if (i < 22) {
       const st = i / 21;
-      const arcX = Math.round(160 - dir * (st * 34));
-      const arcY = Math.round(84 - Math.sin(st * Math.PI) * 32 + st * 26);
+      const arcX = Math.round(aim.gunBaseX - aim.dirX * (st * 34));
+      const arcY = Math.round(aim.gunBaseY - 4 - Math.sin(st * Math.PI) * 32 + st * 26);
       s.blitCentered(i < 14 ? sprites.shell_live : sprites.shell_spent, arcX, arcY, 0.92);
     }
     if (i < 24) {
@@ -1545,6 +1628,7 @@ function renderFireLiveGif(sprites: SpriteLibrary, state: GameState): RenderedBo
 
   // Phase 5: Frames 79..105 (27 frames = 1350ms) — Clean settled aftermath hold (coalesced losslessly!)
   const settledFinal = buildBaseCombatFrame(sprites, state, {
+    gunTargetSeat: targetSeat,
     bannerText: dmgBanner,
     bannerColor: COL_DANGER_RED,
   });
@@ -1579,13 +1663,14 @@ function renderFireBlankGif(sprites: SpriteLibrary, state: GameState): RenderedB
   const targetSeat = vis.targetSeat ?? 1;
   const keptTurn = vis.actorSeat === targetSeat;
   const anchor = getSeatAnchor(state, targetSeat);
-  const pointLeft = anchor.isLeftSide;
-  const dir = pointLeft ? -1 : 1;
+  const aim = getShotgunAimForSeat(state, targetSeat);
+  const pointLeft = aim.pointLeft;
   const banner = keptTurn ? 'ĐẠN XANH - GIỮ LƯỢT' : 'ĐẠN XANH - ĐỔI LƯỢT';
   const outcomeColor = keptTurn ? COL_CRT_GREEN : COL_CRT_CYAN;
   const blankGun = pointLeft ? 'shotgun_fire_blank_left' : 'shotgun_fire_blank';
   const aimGun = pointLeft ? 'shotgun_idle_left' : 'shotgun_idle';
-  const puffX = pointLeft ? 108 : 212;
+  const puffX = aim.muzzleX;
+  const puffY = aim.muzzleY;
   const victimCx = anchor.cx;
   const victimCy = anchor.cy;
 
@@ -1602,15 +1687,18 @@ function renderFireBlankGif(sprites: SpriteLibrary, state: GameState): RenderedB
   // Uses preShotState so blank vs live shots are 100% indistinguishable until Frame 36!
   for (let f = 0; f < 36; f++) {
     const glideProgress = Math.min(1, f / 18);
-    const glide = Math.round(glideProgress * 10) * dir;
+    const glideDist = glideProgress * 10;
+    const glideX = Math.round(glideDist * aim.dirX);
     const tremorY = f >= 24 ? (f % 2 === 0 ? -1 : 1) : f >= 16 && f % 4 === 0 ? 1 : 0;
+    const glideY = Math.round(glideDist * aim.dirY) + tremorY;
     const aimBanner = f < 16 ? 'ĐANG NHẮM...' : f < 28 ? 'CHUẨN BỊ BẮN...' : 'BÓP CÒ!';
     const aimColor = f < 24 ? COL_AMBER : COL_DANGER_RED;
     const s = buildBaseCombatFrame(sprites, preShotState, {
       aimSeat: vis.actorSeat,
+      gunTargetSeat: targetSeat,
       gunSpriteKey: aimGun,
-      gunOffsetX: glide,
-      gunOffsetY: tremorY,
+      gunOffsetX: glideX,
+      gunOffsetY: glideY,
       bannerText: aimBanner,
       bannerColor: aimColor,
       tickerText: aimTicker,
@@ -1627,10 +1715,12 @@ function renderFireBlankGif(sprites: SpriteLibrary, state: GameState): RenderedB
 
   // Phase 2: Frames 36..59 (24 frames = 1200ms) — Blank shot + cyan smoke puff + blue shell arc!
   for (let i = 0; i < 24; i++) {
-    const t = i / 23;
+    const kick = i < 3 ? 4 : Math.max(0, 6 - i * 0.5);
     const s = buildBaseCombatFrame(sprites, state, {
+      gunTargetSeat: targetSeat,
       gunSpriteKey: blankGun,
-      gunOffsetX: Math.round((i < 3 ? 4 : Math.max(0, 6 - i * 0.5)) * dir),
+      gunOffsetX: Math.round(kick * aim.dirX),
+      gunOffsetY: Math.round(kick * aim.dirY),
       bannerText: i < 8 ? 'ĐẠN XANH!' : banner,
       bannerColor: i < 8 ? COL_CRT_CYAN : outcomeColor,
       tickerAccent: outcomeColor,
@@ -1639,15 +1729,15 @@ function renderFireBlankGif(sprites: SpriteLibrary, state: GameState): RenderedB
       const pt = i / 15;
       s.blitCentered(
         sprites.vfx_blank_puff,
-        puffX + Math.round(dir * pt * 14),
-        Math.round(84 - pt * 16),
+        Math.round(puffX + aim.dirX * pt * 14),
+        Math.round(puffY + aim.dirY * pt * 10 - pt * 12),
         0.75 + pt * 0.48
       );
     }
     if (i >= 3 && i < 22) {
       const st = (i - 3) / 18;
-      const arcX = Math.round(160 - dir * (st * 28));
-      const arcY = Math.round(86 - Math.sin(st * Math.PI) * 24 + st * 22);
+      const arcX = Math.round(aim.gunBaseX - aim.dirX * (st * 28));
+      const arcY = Math.round(aim.gunBaseY - 2 - Math.sin(st * Math.PI) * 24 + st * 22);
       s.blitCentered(sprites.shell_blank, arcX, arcY, 0.92);
     }
     s.applyCrtScanlines(28);
@@ -1656,6 +1746,7 @@ function renderFireBlankGif(sprites: SpriteLibrary, state: GameState): RenderedB
 
   // Phase 3: Frames 60..103 (44 frames = 2200ms) — Clear outcome hold (coalesced losslessly!)
   const settledBlank = buildBaseCombatFrame(sprites, state, {
+    gunTargetSeat: targetSeat,
     bannerText: banner,
     bannerColor: outcomeColor,
     tickerAccent: outcomeColor,

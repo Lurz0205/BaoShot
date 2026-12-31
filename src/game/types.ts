@@ -56,7 +56,7 @@ export const ITEM_CATALOG: Record<ItemId, ItemMeta> = {
     name: 'Thuốc Lá',
     shortName: 'Thuốc Lá',
     emoji: '🚬',
-    description: 'Bạn hồi lại 1 tim. Không dùng được khi đã bị Khóa Máu.',
+    description: 'Bạn hồi lại 1 tim. Nếu chưa dùng kịp, Thuốc Lá sẽ tự mất đi khi nạp băng đạn mới.',
     spriteKey: 'item_cigarettes',
   },
   handcuffs: {
@@ -99,8 +99,7 @@ export const ITEM_CATALOG: Record<ItemId, ItemMeta> = {
     name: 'Thuốc Hết Hạn',
     shortName: 'Thuốc Hết Hạn',
     emoji: '💊',
-    description:
-      'Có 50% cơ hội hồi 2 tim và 50% cơ hội mất 1 tim. Khi đã bị Khóa Máu, món này không hồi được nữa nhưng vẫn có thể làm bạn mất tim.',
+    description: 'Có 50% cơ hội hồi 2 tim và 50% cơ hội mất 1 tim.',
     spriteKey: 'item_expired_meds',
   },
   jammer: {
@@ -177,8 +176,6 @@ export interface PlayerState {
   items: ItemId[];
   cuffed: boolean;
   jammed: boolean;
-  /** True when in Sudden Death wire-cut threshold (cannot heal) */
-  wiresCut: boolean;
   roundsWon: number;
 }
 

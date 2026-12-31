@@ -1970,7 +1970,7 @@ export class GameSessionManager {
           `${pxText('px_shell_live', '[ĐẠN ĐỎ]')} **Đạn đỏ** sẽ nổ thật, làm người trúng mất 1 tim (hoặc 2 tim nếu đã dùng Cưa Sắt) rồi chuyển lượt sang người khác.`,
           `${pxText('px_shell_blank', '[ĐẠN XANH]')} **Đạn xanh** không gây sát thương. Nếu bạn tự bắn mình trúng đạn xanh thì được giữ lượt bắn tiếp; còn nếu bắn đối thủ trúng đạn xanh thì bạn mất lượt.`,
           `${pxText('px_shell_unk', '[BĂNG ĐẠN]')} **Tự nhớ số đạn:** Trên bàn không ghi sẵn bao nhiêu viên đỏ hay xanh. Bạn hãy để ý khay đạn lúc mới nạp để tự tính toán.`,
-          `${pxText('px_alert', '[KHÓA MÁU]')} **Khóa Máu:** Khi tim giảm xuống quá thấp ở hiệp quyết định, bạn sẽ bị Khóa Máu và không thể hồi tim bằng Thuốc Lá hay Thuốc Hết Hạn được nữa.`,
+          `${pxText('px_cig', '[THUỐC LÁ]')} **Thuốc Lá theo băng đạn:** Nếu bạn chưa dùng kịp Thuốc Lá, món này sẽ tự mất đi mỗi khi bàn nạp băng đạn mới.`,
         ].join('\n')
       );
 
@@ -2010,11 +2010,11 @@ export class GameSessionManager {
           `${pxText('px_rank_8', '[HẠNG]')} Dùng \`/coquay hoso\` để đặt tên và chọn 1 trong 16 ảnh đại diện, \`/coquay rank\` để xem điểm và bậc hạng, \`/coquay bxh\` để xem 10 người cao điểm nhất server.`,
           `-# 8 bậc hạng: ${rankLines}`,
           '',
-          '**2. Luật bắn, Khóa Máu và giọng đọc:**',
+          '**2. Luật bắn và giọng đọc:**',
           `${pxText('px_shell_blank', '[ĐẠN XANH]')} **Đạn xanh** không làm mất tim. Tự bắn mình trúng đạn xanh thì bạn được bắn tiếp; bắn đối thủ trúng đạn xanh thì lượt chuyển sang người khác.`,
           `${pxText('px_shell_live', '[ĐẠN ĐỎ]')} **Đạn đỏ** làm người trúng mất 1 tim (hoặc 2 tim nếu đã dùng Cưa Sắt) rồi đổi lượt, trừ khi đối thủ đang bị Còng Tay.`,
           `${pxText('px_shell_unk', '[BĂNG ĐẠN]')} **Tự nhớ băng đạn:** Bot chỉ hiện khay đạn đỏ và đạn xanh lúc mới nạp, sau đó bạn phải tự đếm số viên còn lại.`,
-          `${pxText('px_alert', '[KHÓA MÁU]')} **Khóa Máu:** Ở hiệp quyết định, khi tim tụt xuống mức thấp, tính năng hồi tim sẽ bị khóa và bạn không dùng được Thuốc Lá nữa.`,
+          `${pxText('px_cig', '[THUỐC LÁ]')} **Thuốc Lá theo băng đạn:** Thuốc Lá chưa dùng sẽ tự mất đi mỗi khi bàn nạp băng đạn mới, nhớ dùng trước khi hết đạn.`,
           `${pxText('px_voice', '[THOẠI]')} **Âm thanh trong kênh thoại:** Hãy vào kênh thoại rồi bấm **Bật Giọng Đọc** hoặc dùng \`/coquay voice\` để nghe tiếng súng và giọng đọc tiếng Việt khớp với từng lượt.`,
           '',
           '**3. Công dụng 10 món đồ:**',
