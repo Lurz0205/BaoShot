@@ -1,0 +1,1246 @@
+import crypto from 'node:crypto';
+import {
+  ActionRowBuilder,
+  GuildMember,
+  MessageFlags,
+  PermissionFlagsBits,
+  StringSelectMenuBuilder,
+  StringSelectMenuOptionBuilder,
+  type ButtonInteraction,
+  type ChatInputCommandInteraction,
+  type Message,
+  type StringSelectMenuInteraction,
+  type VoiceBasedChannel,
+} from 'discord.js';
+import type { EconomyStore } from '../../game/economy';
+import { DEFAULT_AVATAR_SPRITE, isValidAvatarSprite } from '../../game/types';
+import type { VoiceSfxManager } from '../../bot/voice-sfx';
+import {
+  NIN_WINDOW_MS,
+  addBotToVitNoLobby,
+  createVitNoMatch,
+  decideVitNoBotAction,
+  drawCardFromDeck,
+  forfeitVitNoPlayer,
+  getAlivePlayers,
+  getPlayerSeatByUserId,
+  joinOrReadyVitNoPlayer,
+  leaveVitNoLobby,
+  playActionCard,
+  playBlindCardSlot,
+  playCombo,
+  playNinCounter,
+  pullLastChanceTrigger,
+  reinsertPendingBomb,
+  resolveNinWindow,
+  startVitNoMatch,
+  submitAlterOrder,
+  submitFavorCard,
+} from './engine';
+import {
+  buildVitAlterPickerPayload,
+  buildVitBoardPayload,
+  buildVitComboMenuPayload,
+  buildVitDefusePlacePayload,
+  buildVitFavorPickerPayload,
+  buildVitId,
+  buildVitPrivateHandPayload,
+  buildVitPrivateIntelPayload,
+  buildVitRulesEmbed,
+  buildVitTargetSelectPayload,
+  parseVitId,
+} from './payload';
+import {
+  VIT_CARD_CATALOG,
+  type VitActionResult,
+  type VitAudioMode,
+  type VitCardId,
+  type VitNoState,
+  type VitPrivateIntel,
+} from './types';
+
+interface VitSession {
+  state: VitNoState;
+  boardMessage?: Message;
+  ninTimer?: NodeJS.Timeout;
+  afkTimer?: NodeJS.Timeout;
+  botTimer?: NodeJS.Timeout;
+  busy: boolean;
+  latestIntelByUser: Map<string, VitPrivateIntel>;
+}
+
+const SESSION_IDLE_TTL_MS = 20 * 60 * 1000;
+const AFK_PROMPT_MS = 22_000;
+
+function getVoiceChannel(
+  member: ChatInputCommandInteraction['member'] | ButtonInteraction['member'] | StringSelectMenuInteraction['member']
+): VoiceBasedChannel | null {
+  if (member instanceof GuildMember) {
+    return member.voice.channel ?? null;
+  }
+  return null;
+}
+
+function getDisplayName(
+  member: ChatInputCommandInteraction['member'] | ButtonInteraction['member'] | StringSelectMenuInteraction['member'],
+  fallback: string
+): string {
+  if (member && 'displayName' in member && typeof member.displayName === 'string') {
+    return member.displayName;
+  }
+  return fallback;
+}
+
+export class VitNoSessionManager {
+  private readonly byChannel = new Map<string, VitSession>();
+  private readonly byMatchId = new Map<string, VitSession>();
+  private gcTimer?: NodeJS.Timeout;
+
+  constructor(
+    private readonly economy: EconomyStore,
+    private readonly voice: VoiceSfxManager,
+    private readonly openSharedProfile?: (
+      interaction: ButtonInteraction,
+      targetMatchId?: string
+    ) => Promise<void>
+  ) {}
+
+  startGc(): void {
+    if (this.gcTimer) return;
+    this.gcTimer = setInterval(() => {
+      const now = Date.now();
+      for (const [channelId, session] of this.byChannel.entries()) {
+        if (now - session.state.updatedAt > SESSION_IDLE_TTL_MS) {
+          this.deleteSession(channelId);
+        }
+      }
+    }, 60_000);
+    this.gcTimer.unref();
+  }
+
+  stopGc(): void {
+    if (this.gcTimer) {
+      clearInterval(this.gcTimer);
+      this.gcTimer = undefined;
+    }
+    for (const channelId of Array.from(this.byChannel.keys())) {
+      this.deleteSession(channelId);
+    }
+  }
+
+  hasSessionInChannel(channelId: string): boolean {
+    return this.byChannel.has(channelId);
+  }
+
+  private clearSessionTimers(session: VitSession): void {
+    if (session.ninTimer) {
+      clearTimeout(session.ninTimer);
+      session.ninTimer = undefined;
+    }
+    if (session.afkTimer) {
+      clearTimeout(session.afkTimer);
+      session.afkTimer = undefined;
+    }
+    if (session.botTimer) {
+      clearTimeout(session.botTimer);
+      session.botTimer = undefined;
+    }
+  }
+
+  deleteSession(channelId: string): void {
+    const session = this.byChannel.get(channelId);
+    if (!session) return;
+    this.clearSessionTimers(session);
+    this.byChannel.delete(channelId);
+    this.byMatchId.delete(session.state.matchId);
+  }
+
+  private getProfile(guildId: string | undefined, userId: string, fallbackName: string) {
+    const saved = this.economy.getProfile(guildId, userId);
+    const tier = this.economy.getPlayerTier(guildId, userId, fallbackName);
+    if (saved?.isSetup) {
+      return {
+        name: saved.name,
+        avatarSprite: isValidAvatarSprite(saved.avatarSprite)
+          ? saved.avatarSprite
+          : DEFAULT_AVATAR_SPRITE,
+        rankTierId: tier.id,
+      };
+    }
+    return {
+      name: fallbackName.trim().slice(0, 18) || 'Người Chơi',
+      avatarSprite: DEFAULT_AVATAR_SPRITE,
+      rankTierId: tier.id,
+    };
+  }
+
+  private getAudioMode(guildId?: string): VitAudioMode {
+    return this.voice.getAudioMode(guildId);
+  }
+
+  private async syncBoardMessage(
+    session: VitSession,
+    opts?: { forceStatic?: boolean }
+  ): Promise<void> {
+    if (!session.boardMessage) return;
+    const guildId = session.state.guildId;
+    const { payload } = buildVitBoardPayload(session.state, {
+      audioMode: this.getAudioMode(guildId),
+      voiceChannelName: this.voice.getConnectedChannelName(guildId),
+      forceStatic: opts?.forceStatic,
+    });
+    try {
+      await session.boardMessage.edit(payload);
+    } catch (err) {
+      console.warn('[vit-no] Failed editing board message:', err);
+    }
+  }
+
+  /**
+   * Opens a fresh Vịt Nổ lobby in the caller's channel (called from `/vitno choi` OR `/play` Hub!).
+   */
+  async openLobby(
+    interaction: ChatInputCommandInteraction | ButtonInteraction,
+    opts?: {
+      maxPlayers?: number;
+      enableExpansion?: boolean;
+      enableLastChance?: boolean;
+      enablePenalty?: boolean;
+    }
+  ): Promise<void> {
+    const channelId = interaction.channelId;
+    if (this.byChannel.has(channelId)) {
+      const replyOpts = {
+        content:
+          'Kênh này đang có sẵn một bàn **Vịt Nổ** đang mở. Hãy chơi tiếp hoặc dùng `/vitno dong` để đóng bàn cũ trước.',
+        flags: MessageFlags.Ephemeral,
+      } as const;
+      if (interaction.deferred || interaction.replied) {
+        await interaction.followUp(replyOpts);
+      } else {
+        await interaction.reply(replyOpts);
+      }
+      return;
+    }
+
+    const guildId = interaction.guildId ?? undefined;
+    const fallbackName = getDisplayName(interaction.member, interaction.user.username);
+    const profile = this.getProfile(guildId, interaction.user.id, fallbackName);
+
+    // Auto-join voice if host is already inside a voice channel
+    const voiceCh = getVoiceChannel(interaction.member);
+    if (voiceCh && !this.voice.isConnected(guildId)) {
+      const joined = await this.voice.joinChannel(voiceCh);
+      if (joined.ok) {
+        this.voice.setAudioMode(guildId, 'sfx_tts');
+      }
+    }
+
+    const matchId = crypto.randomBytes(4).toString('hex');
+    const state = createVitNoMatch({
+      matchId,
+      channelId,
+      guildId,
+      hostId: interaction.user.id,
+      hostName: profile.name,
+      hostAvatarSprite: profile.avatarSprite,
+      hostRankTierId: profile.rankTierId,
+      maxPlayers: opts?.maxPlayers ?? 4,
+      enableExpansion: opts?.enableExpansion ?? true,
+      enableLastChance: opts?.enableLastChance ?? true,
+      enablePenalty: opts?.enablePenalty ?? true,
+    });
+
+    const session: VitSession = {
+      state,
+      busy: false,
+      latestIntelByUser: new Map(),
+    };
+
+    const { payload } = buildVitBoardPayload(state, {
+      audioMode: this.getAudioMode(guildId),
+      voiceChannelName: this.voice.getConnectedChannelName(guildId),
+    });
+
+    let msg: Message;
+    if (interaction.isChatInputCommand()) {
+      await interaction.deferReply();
+      msg = await interaction.editReply(payload);
+    } else {
+      await interaction.deferReply();
+      msg = await interaction.editReply(payload);
+    }
+
+    state.messageId = msg.id;
+    session.boardMessage = msg;
+    this.byChannel.set(channelId, session);
+    this.byMatchId.set(matchId, session);
+  }
+
+  async handleSlashCommand(interaction: ChatInputCommandInteraction): Promise<void> {
+    const sub = interaction.options.getSubcommand();
+    if (sub === 'luat') {
+      await interaction.reply({
+        embeds: [buildVitRulesEmbed()],
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (sub === 'dong') {
+      const existing = this.byChannel.get(interaction.channelId);
+      if (!existing) {
+        await interaction.reply({
+          content: 'Không có bàn **Vịt Nổ** nào đang mở trong kênh này.',
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      this.deleteSession(interaction.channelId);
+      await interaction.reply({
+        content: 'Đã đóng bàn **Vịt Nổ** trong kênh này và dọn sạch bộ nhớ/bộ đếm giờ.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    if (sub === 'voice') {
+      const modeOpt = interaction.options.getString('che_do') as VitAudioMode | null;
+      await this.handleAudioModeChange(interaction, modeOpt ?? undefined);
+      return;
+    }
+
+    // sub === 'choi'
+    const maxPlayers = interaction.options.getInteger('so_nguoi') ?? 4;
+    const enableExpansion = interaction.options.getBoolean('goi_mo_rong') ?? true;
+    const enableLastChance = interaction.options.getBoolean('bop_co') ?? true;
+    const enablePenalty = interaction.options.getBoolean('hinh_phat') ?? true;
+
+    await this.openLobby(interaction, {
+      maxPlayers,
+      enableExpansion,
+      enableLastChance,
+      enablePenalty,
+    });
+  }
+
+  private async handleAudioModeChange(
+    interaction: ChatInputCommandInteraction | ButtonInteraction,
+    explicitMode?: VitAudioMode
+  ): Promise<void> {
+    const guildId = interaction.guildId ?? undefined;
+    if (!guildId) {
+      await interaction.reply({
+        content: 'Tính năng âm thanh kênh thoại chỉ dùng được trong máy chủ Discord.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const current = this.getAudioMode(guildId);
+    const nextMode: VitAudioMode =
+      explicitMode ??
+      (current === 'off' ? 'sfx' : current === 'sfx' ? 'sfx_tts' : 'off');
+
+    if (nextMode === 'off') {
+      this.voice.setAudioMode(guildId, 'off');
+      if (interaction.isChatInputCommand()) {
+        await interaction.reply({
+          content: 'Đã **Tắt** âm thanh & thoát kênh thoại.',
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+      return;
+    }
+
+    if (!this.voice.isConnected(guildId)) {
+      const vc = getVoiceChannel(interaction.member);
+      if (!vc) {
+        await interaction.reply({
+          content: 'Hãy vào một kênh thoại trước rồi bật chế độ **Chỉ SFX** hoặc **SFX + TTS**.',
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      const joined = await this.voice.joinChannel(vc);
+      if (!joined.ok) {
+        await interaction.reply({
+          content: joined.error ?? 'Bot không thể vào kênh thoại.',
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+    }
+
+    this.voice.setAudioMode(guildId, nextMode);
+    if (interaction.isChatInputCommand()) {
+      const label = nextMode === 'sfx' ? 'Chỉ SFX (không đọc TTS)' : 'SFX + Giọng Đọc TTS';
+      await interaction.reply({
+        content: `Đã chuyển âm thanh sang chế độ **${label}**.`,
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+  }
+
+  /**
+   * Handles all `vn:*` Button and SelectMenu interactions cleanly!
+   */
+  async handleComponentInteraction(
+    interaction: ButtonInteraction | StringSelectMenuInteraction
+  ): Promise<boolean> {
+    const parsed = parseVitId(interaction.customId);
+    if (!parsed) return false;
+
+    const session = this.byMatchId.get(parsed.matchId);
+    if (!session) {
+      await interaction.reply({
+        content: 'Bàn **Vịt Nổ** này đã kết thúc hoặc hết hạn. Hãy dùng `/vitno choi` hoặc `/play` để mở bàn mới.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return true;
+    }
+
+    const { state } = session;
+    const guildId = state.guildId;
+    const userId = interaction.user.id;
+    const fallbackName = getDisplayName(interaction.member, interaction.user.username);
+
+    if (interaction.isButton()) {
+      switch (parsed.action) {
+        case 'join': {
+          const prof = this.getProfile(guildId, userId, fallbackName);
+          const res = joinOrReadyVitNoPlayer(state, {
+            id: userId,
+            name: prof.name,
+            avatarSprite: prof.avatarSprite,
+            rankTierId: prof.rankTierId,
+          });
+          if (!res.ok) {
+            await interaction.reply({ content: res.error!, flags: MessageFlags.Ephemeral });
+            return true;
+          }
+          await interaction.deferUpdate();
+          await this.syncBoardMessage(session);
+          return true;
+        }
+
+        case 'add_bot': {
+          const res = addBotToVitNoLobby(state);
+          if (!res.ok) {
+            await interaction.reply({ content: res.error!, flags: MessageFlags.Ephemeral });
+            return true;
+          }
+          await interaction.deferUpdate();
+          await this.syncBoardMessage(session);
+          return true;
+        }
+
+        case 'leave': {
+          const res = leaveVitNoLobby(state, userId);
+          if (!res.ok) {
+            await interaction.reply({ content: res.error!, flags: MessageFlags.Ephemeral });
+            return true;
+          }
+          await interaction.deferUpdate();
+          await this.syncBoardMessage(session);
+          return true;
+        }
+
+        case 'profile': {
+          if (this.openSharedProfile) {
+            await this.openSharedProfile(interaction, 'global');
+          } else {
+            await interaction.reply({
+              content: 'Hãy dùng lệnh `/coquay hoso` để đặt tên hiển thị và chọn 1 trong 16 ảnh đại diện.',
+              flags: MessageFlags.Ephemeral,
+            });
+          }
+          return true;
+        }
+
+        case 'toggle_exp': {
+          if (state.phase !== 'lobby' || state.players[0]?.id !== userId) {
+            await interaction.reply({
+              content: 'Chỉ chủ bàn mới đổi được cài đặt phòng chờ.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return true;
+          }
+          state.enableExpansion = !state.enableExpansion;
+          state.lastVisual.seq += 1;
+          await interaction.deferUpdate();
+          await this.syncBoardMessage(session);
+          return true;
+        }
+
+        case 'toggle_lc': {
+          if (state.phase !== 'lobby' || state.players[0]?.id !== userId) {
+            await interaction.reply({
+              content: 'Chỉ chủ bàn mới đổi được cài đặt phòng chờ.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return true;
+          }
+          state.enableLastChance = !state.enableLastChance;
+          state.lastVisual.seq += 1;
+          await interaction.deferUpdate();
+          await this.syncBoardMessage(session);
+          return true;
+        }
+
+        case 'toggle_pen': {
+          if (state.phase !== 'lobby' || state.players[0]?.id !== userId) {
+            await interaction.reply({
+              content: 'Chỉ chủ bàn mới đổi được cài đặt phòng chờ.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return true;
+          }
+          state.enablePenalty = !state.enablePenalty;
+          state.lastVisual.seq += 1;
+          await interaction.deferUpdate();
+          await this.syncBoardMessage(session);
+          return true;
+        }
+
+        case 'cycle_audio': {
+          const current = this.getAudioMode(guildId);
+          const nextMode: VitAudioMode =
+            current === 'off' ? 'sfx' : current === 'sfx' ? 'sfx_tts' : 'off';
+          if (nextMode !== 'off' && !this.voice.isConnected(guildId)) {
+            const vc = getVoiceChannel(interaction.member);
+            if (!vc) {
+              await interaction.reply({
+                content: 'Bạn hãy vào một kênh thoại trước rồi bấm bật âm thanh nhé.',
+                flags: MessageFlags.Ephemeral,
+              });
+              return true;
+            }
+            const joined = await this.voice.joinChannel(vc);
+            if (!joined.ok) {
+              await interaction.reply({
+                content: joined.error ?? 'Bot không thể vào kênh thoại.',
+                flags: MessageFlags.Ephemeral,
+              });
+              return true;
+            }
+          }
+          this.voice.setAudioMode(guildId, nextMode);
+          await interaction.deferUpdate();
+          await this.syncBoardMessage(session, { forceStatic: state.phase === 'playing' });
+          return true;
+        }
+
+        case 'cancel':
+        case 'close': {
+          this.deleteSession(state.channelId);
+          await interaction.update({
+            content: 'Bàn **Vịt Nổ** đã được đóng sạch sẽ.',
+            embeds: [],
+            files: [],
+            components: [],
+            attachments: [],
+          });
+          return true;
+        }
+
+        case 'start': {
+          const res = startVitNoMatch(state);
+          if (!res.ok) {
+            await interaction.reply({ content: res.error!, flags: MessageFlags.Ephemeral });
+            return true;
+          }
+          await interaction.deferUpdate();
+          await this.processActionResult(session, res);
+          return true;
+        }
+
+        case 'rematch': {
+          this.clearSessionTimers(session);
+          state.phase = 'lobby';
+          const res = startVitNoMatch(state);
+          if (!res.ok) {
+            await interaction.reply({ content: res.error!, flags: MessageFlags.Ephemeral });
+            return true;
+          }
+          await interaction.deferUpdate();
+          await this.processActionResult(session, res);
+          return true;
+        }
+
+        case 'hand': {
+          const seat = getPlayerSeatByUserId(state, userId);
+          if (seat === null || !state.players[seat].alive) {
+            await interaction.reply({
+              content: 'Bạn không ngồi trong bàn này hoặc đã nổ mất rồi.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return true;
+          }
+          const handPayload = buildVitPrivateHandPayload(state, seat);
+          await interaction.reply({ ...handPayload, flags: MessageFlags.Ephemeral });
+
+          const pendingIntel = session.latestIntelByUser.get(userId);
+          if (pendingIntel) {
+            session.latestIntelByUser.delete(userId);
+            await interaction
+              .followUp({
+                ...buildVitPrivateIntelPayload(pendingIntel),
+                flags: MessageFlags.Ephemeral,
+              })
+              .catch(() => {});
+          }
+          return true;
+        }
+
+        case 'combo': {
+          const seat = getPlayerSeatByUserId(state, userId);
+          if (seat === null || seat !== state.currentTurn) {
+            await interaction.reply({
+              content: 'Chỉ người đang tới lượt mới được ghép Combo.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return true;
+          }
+          if (state.players[seat].blinded) {
+            await interaction.reply({
+              content: 'Bạn đang bị **Mù Tạm Thời** nên không nhìn thấy bài để ghép Combo!',
+              flags: MessageFlags.Ephemeral,
+            });
+            return true;
+          }
+          const comboPayload = buildVitComboMenuPayload(state, seat);
+          await interaction.reply({ ...comboPayload, flags: MessageFlags.Ephemeral });
+          return true;
+        }
+
+        case 'draw': {
+          const res = drawCardFromDeck(state, userId, false);
+          if (!res.ok) {
+            await interaction.reply({ content: res.error!, flags: MessageFlags.Ephemeral });
+            return true;
+          }
+          if (res.privateIntel && res.privateIntel.recipientId === userId) {
+            const intelPayload = buildVitPrivateIntelPayload(res.privateIntel);
+            await interaction.reply({ ...intelPayload, flags: MessageFlags.Ephemeral });
+          } else {
+            await interaction.deferUpdate();
+          }
+          await this.processActionResult(session, res);
+          return true;
+        }
+
+        case 'nin': {
+          const res = playNinCounter(state, userId);
+          if (!res.ok) {
+            await interaction.reply({ content: res.error!, flags: MessageFlags.Ephemeral });
+            return true;
+          }
+          await interaction.deferUpdate();
+          await this.processActionResult(session, res);
+          return true;
+        }
+
+        case 'last_chance': {
+          const res = pullLastChanceTrigger(state, userId);
+          if (!res.ok) {
+            await interaction.reply({ content: res.error!, flags: MessageFlags.Ephemeral });
+            return true;
+          }
+          await interaction.deferUpdate();
+          await this.processActionResult(session, res);
+          return true;
+        }
+
+        case 'open_defuse': {
+          if (!state.pendingDefuse || state.players[state.pendingDefuse.seat]?.id !== userId) {
+            await interaction.reply({
+              content: 'Chỉ người vừa gỡ Vịt mới được chọn vị trí giấu lại.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return true;
+          }
+          await interaction.reply({
+            ...buildVitDefusePlacePayload(state),
+            flags: MessageFlags.Ephemeral,
+          });
+          return true;
+        }
+
+        case 'open_favor': {
+          if (!state.pendingFavor || state.players[state.pendingFavor.fromSeat]?.id !== userId) {
+            await interaction.reply({
+              content: 'Chỉ người bị Xin Đểu mới cần nộp 1 lá bài.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return true;
+          }
+          await interaction.reply({
+            ...buildVitFavorPickerPayload(state, state.pendingFavor.fromSeat),
+            flags: MessageFlags.Ephemeral,
+          });
+          return true;
+        }
+
+        case 'open_alter': {
+          if (!state.pendingAlter || state.players[state.pendingAlter.seat]?.id !== userId) {
+            await interaction.reply({
+              content: 'Chỉ người vừa đánh Xếp 3 Lá mới được sắp xếp.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return true;
+          }
+          await interaction.reply({
+            ...buildVitAlterPickerPayload(state),
+            flags: MessageFlags.Ephemeral,
+          });
+          return true;
+        }
+
+        case 'forfeit': {
+          const res = forfeitVitNoPlayer(state, userId);
+          if (!res.ok) {
+            await interaction.reply({ content: res.error!, flags: MessageFlags.Ephemeral });
+            return true;
+          }
+          await interaction.deferUpdate();
+          await this.processActionResult(session, res);
+          return true;
+        }
+      }
+    }
+
+    // === SELECT MENU INTERACTIONS ===
+    if (interaction.isStringSelectMenu()) {
+      const value = interaction.values[0];
+      const seat = getPlayerSeatByUserId(state, userId);
+
+      switch (parsed.action) {
+        case 'play_card': {
+          const cardId = value as VitCardId;
+          const meta = VIT_CARD_CATALOG[cardId];
+          if (seat === null || seat !== state.currentTurn) {
+            await interaction.update({
+              content: 'Hiện đã qua lượt của bạn rồi.',
+              components: [],
+            });
+            return true;
+          }
+
+          if (meta.requiresTarget) {
+            const aliveOpps = getAlivePlayers(state).filter(
+              (p) => p.seat !== seat && (cardId !== 'xin_deu' || p.hand.length > 0)
+            );
+            if (aliveOpps.length === 0) {
+              await interaction.update({
+                content: 'Không có đối thủ hợp lệ cho lá bài này.',
+                components: [],
+              });
+              return true;
+            }
+            if (aliveOpps.length > 1) {
+              await interaction.update({
+                ...buildVitTargetSelectPayload(state, seat, cardId),
+                files: [],
+                attachments: [],
+              });
+              return true;
+            }
+            const res = playActionCard(state, userId, cardId, aliveOpps[0].seat);
+            if (!res.ok) {
+              await interaction.update({ content: res.error!, components: [], files: [], attachments: [] });
+              return true;
+            }
+            await interaction.update({
+              content: `Đã đánh **${meta.name}** lên **${aliveOpps[0].name}**! (Cửa sổ 5 giây Nín! đang mở trên bàn)`,
+              components: [],
+              files: [],
+              attachments: [],
+            });
+            await this.processActionResult(session, res);
+            return true;
+          }
+
+          const res = playActionCard(state, userId, cardId);
+          if (!res.ok) {
+            await interaction.update({ content: res.error!, components: [], files: [], attachments: [] });
+            return true;
+          }
+          await interaction.update({
+            content: `Đã đánh **${meta.name}**! (Cửa sổ 5 giây Nín! đang mở trên bàn)`,
+            components: [],
+            files: [],
+            attachments: [],
+          });
+          await this.processActionResult(session, res);
+          return true;
+        }
+
+        case 'play_target': {
+          const cardId = parsed.extra as VitCardId;
+          const targetSeat = Number(value);
+          const res = playActionCard(state, userId, cardId, targetSeat);
+          if (!res.ok) {
+            await interaction.update({ content: res.error!, components: [] });
+            return true;
+          }
+          await interaction.update({
+            content: `Đã đánh **${VIT_CARD_CATALOG[cardId].name}** lên **${state.players[targetSeat]?.name}**! (Chờ 5 giây Nín!)`,
+            components: [],
+          });
+          await this.processActionResult(session, res);
+          return true;
+        }
+
+        case 'play_blind': {
+          const slotIdx = Number(value);
+          const res = playBlindCardSlot(state, userId, slotIdx);
+          if (!res.ok) {
+            await interaction.update({ content: res.error!, components: [], files: [], attachments: [] });
+            return true;
+          }
+          await interaction.update({
+            content: `Bạn đã đánh mù lá ở vị trí **#${slotIdx + 1}**! Xem kết quả trên bàn chính.`,
+            components: [],
+            files: [],
+            attachments: [],
+          });
+          await this.processActionResult(session, res);
+          return true;
+        }
+
+        case 'defuse_place': {
+          const pos = value as 'top' | 'pos2' | 'pos3' | 'pos4' | 'mid' | 'bottom' | 'random';
+          const res = reinsertPendingBomb(state, userId, pos);
+          if (!res.ok) {
+            await interaction.update({ content: res.error!, components: [] });
+            return true;
+          }
+          await interaction.update({
+            content: 'Đã giấu bí mật lá Vịt trở lại xấp bài rút! Không ai biết vị trí bạn vừa chọn.',
+            components: [],
+          });
+          await this.processActionResult(session, res);
+          return true;
+        }
+
+        case 'favor_give': {
+          const handIdx = Number(value);
+          const res = submitFavorCard(state, userId, handIdx);
+          if (!res.ok) {
+            await interaction.update({ content: res.error!, components: [] });
+            return true;
+          }
+          await interaction.update({
+            content: 'Bạn đã nộp 1 lá bài xong!',
+            components: [],
+          });
+          await this.processActionResult(session, res);
+          return true;
+        }
+
+        case 'alter_order': {
+          const order = value.split(',').map((s) => Number(s));
+          const res = submitAlterOrder(state, userId, order);
+          if (!res.ok) {
+            await interaction.update({ content: res.error!, components: [], files: [], attachments: [] });
+            return true;
+          }
+          await interaction.update({
+            content: 'Đã lưu thứ tự mới cho 3 lá trên đỉnh xấp rút!',
+            components: [],
+            files: [],
+            attachments: [],
+          });
+          await this.processActionResult(session, res);
+          return true;
+        }
+
+        case 'combo_pick': {
+          if (seat === null || seat !== state.currentTurn) {
+            await interaction.update({ content: 'Chưa tới lượt bạn.', components: [] });
+            return true;
+          }
+          const [kind, rawCard] = value.split(':');
+          const aliveOpps = getAlivePlayers(state).filter(
+            (p) => p.seat !== seat && p.hand.length > 0
+          );
+
+          if (kind === 'pair') {
+            const targetMenu = new StringSelectMenuBuilder()
+              .setCustomId(buildVitId('combo_pair_target', state.matchId, rawCard))
+              .setPlaceholder('Chọn đối thủ để cướp mù 1 lá...')
+              .addOptions(
+                aliveOpps.map((p) =>
+                  new StringSelectMenuOptionBuilder()
+                    .setLabel(`${p.name} (${p.hand.length} lá)`)
+                    .setValue(String(p.seat))
+                )
+              );
+            await interaction.update({
+              content: `**Combo Đôi (${VIT_CARD_CATALOG[rawCard as VitCardId].name}):** Chọn đối thủ để cướp mù 1 lá:`,
+              components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(targetMenu)],
+            });
+            return true;
+          }
+
+          if (kind === 'triple') {
+            const targetMenu = new StringSelectMenuBuilder()
+              .setCustomId(buildVitId('combo_triple_target', state.matchId, rawCard))
+              .setPlaceholder('Bước 1/2: Chọn đối thủ để đòi bài...')
+              .addOptions(
+                aliveOpps.map((p) =>
+                  new StringSelectMenuOptionBuilder()
+                    .setLabel(`${p.name} (${p.hand.length} lá)`)
+                    .setValue(String(p.seat))
+                )
+              );
+            await interaction.update({
+              content: `**Combo Ba (${VIT_CARD_CATALOG[rawCard as VitCardId].name}):** Chọn đối thủ muốn gọi tên lá bài:`,
+              components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(targetMenu)],
+            });
+            return true;
+          }
+
+          if (kind === 'five') {
+            const salvageable = Array.from(
+              new Set(state.discardPile.filter((c) => c !== 'vit_no' && c !== 'vit_den'))
+            );
+            const pickMenu = new StringSelectMenuBuilder()
+              .setCustomId(buildVitId('combo_five_pick', state.matchId))
+              .setPlaceholder('Chọn lá bài muốn nhặt từ chồng bỏ...')
+              .addOptions(
+                salvageable.slice(0, 25).map((cid) =>
+                  new StringSelectMenuOptionBuilder()
+                    .setLabel(VIT_CARD_CATALOG[cid].name)
+                    .setValue(cid)
+                    .setDescription(VIT_CARD_CATALOG[cid].description.slice(0, 98))
+                )
+              );
+            await interaction.update({
+              content: '**Combo Ngũ Sắc (5 lá khác loại):** Chọn 1 lá từ chồng bài bỏ để lấy lên tay:',
+              components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(pickMenu)],
+            });
+            return true;
+          }
+          return true;
+        }
+
+        case 'combo_pair_target': {
+          const cardId = parsed.extra as VitCardId;
+          const targetSeat = Number(value);
+          const res = playCombo(state, userId, { kind: 'pair', cardId, targetSeat });
+          if (!res.ok) {
+            await interaction.update({ content: res.error!, components: [] });
+            return true;
+          }
+          await interaction.update({
+            content: `Đã tung **Combo Đôi** vào **${state.players[targetSeat]?.name}**! (Chờ 5 giây Nín!)`,
+            components: [],
+          });
+          await this.processActionResult(session, res);
+          return true;
+        }
+
+        case 'combo_triple_target': {
+          const cardId = parsed.extra as VitCardId;
+          const targetSeat = Number(value);
+          const callables = (Object.keys(VIT_CARD_CATALOG) as VitCardId[]).filter(
+            (id) => id !== 'vit_no' && id !== 'vit_den' && (state.enableExpansion || !VIT_CARD_CATALOG[id].expansion)
+          );
+          const callMenu = new StringSelectMenuBuilder()
+            .setCustomId(buildVitId('combo_triple_call', state.matchId, `${cardId}|${targetSeat}`))
+            .setPlaceholder('Bước 2/2: Gọi tên lá bài bắt họ nộp...')
+            .addOptions(
+              callables.slice(0, 25).map((cid) =>
+                new StringSelectMenuOptionBuilder()
+                  .setLabel(VIT_CARD_CATALOG[cid].name)
+                  .setValue(cid)
+              )
+            );
+          await interaction.update({
+            content: `Gọi tên lá bài muốn lấy từ **${state.players[targetSeat]?.name}**:`,
+            components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(callMenu)],
+          });
+          return true;
+        }
+
+        case 'combo_triple_call': {
+          const [cardId, targetStr] = (parsed.extra ?? '').split('|');
+          const targetSeat = Number(targetStr);
+          const requestedCard = value as VitCardId;
+          const res = playCombo(state, userId, {
+            kind: 'triple',
+            cardId: cardId as VitCardId,
+            targetSeat,
+            requestedCard,
+          });
+          if (!res.ok) {
+            await interaction.update({ content: res.error!, components: [] });
+            return true;
+          }
+          await interaction.update({
+            content: `Đã tung **Combo Ba** đòi lá **${VIT_CARD_CATALOG[requestedCard].name}** của **${state.players[targetSeat]?.name}**! (Chờ 5 giây Nín!)`,
+            components: [],
+          });
+          await this.processActionResult(session, res);
+          return true;
+        }
+
+        case 'combo_five_pick': {
+          if (seat === null) return true;
+          const wantedDiscardCard = value as VitCardId;
+          // Auto-select 5 distinct non-bomb cards prioritizing street cards & least critical
+          const distinct = Array.from(
+            new Set(state.players[seat].hand.filter((c) => c !== 'vit_no' && c !== 'vit_den'))
+          );
+          const chosen5 = distinct.slice(0, 5);
+          const res = playCombo(state, userId, {
+            kind: 'five',
+            cards: chosen5,
+            wantedDiscardCard,
+          });
+          if (!res.ok) {
+            await interaction.update({ content: res.error!, components: [] });
+            return true;
+          }
+          await interaction.update({
+            content: `Đã tung **Ngũ Sắc** nhặt lá **${VIT_CARD_CATALOG[wantedDiscardCard].name}**! (Chờ 5 giây Nín!)`,
+            components: [],
+          });
+          await this.processActionResult(session, res);
+          return true;
+        }
+      }
+    }
+
+    return true;
+  }
+
+  /**
+   * Central post-action orchestrator: syncs board GIF/PNG, plays public-only SFX/TTS,
+   * manages 5s Nín! timer, AFK safety timers, optional punishment mute, leaderboard settlement, and Bot Vịt turns!
+   */
+  private async processActionResult(
+    session: VitSession,
+    res: VitActionResult
+  ): Promise<void> {
+    const { state } = session;
+
+    // 1) Play public-only Voice SFX / TTS (NEVER speaks secret intel!)
+    if (res.sfx || res.publicVoiceText) {
+      this.voice.playVitNoCue(state.guildId, {
+        sfx: res.sfx,
+        publicVoiceText: res.publicVoiceText,
+      });
+    }
+
+    // 2) Update single full-width board message
+    await this.syncBoardMessage(session);
+
+    // 3) Apply optional soft 10s Voice Mute punishment if victim exploded & enablePenalty is ON
+    if (res.explodedSeat !== undefined && state.enablePenalty && state.guildId && session.boardMessage?.guild) {
+      const victim = state.players[res.explodedSeat];
+      if (victim && !victim.isBot) {
+        void this.trySoftVoiceMute(session.boardMessage.guild, victim.id);
+      }
+    }
+
+    // 4) If match finished -> settle shared leaderboard points & clear ALL timers!
+    if (state.phase === 'finished') {
+      this.clearSessionTimers(session);
+      const winner = state.players[state.winnerSeat ?? 0];
+      if (winner && !winner.isBot) {
+        const humanLosers = state.players
+          .filter((p) => p.seat !== winner.seat && !p.isBot)
+          .map((p) => ({ id: p.id, name: p.name, isBot: false }));
+        this.economy.settleRankedMatch({
+          guildId: state.guildId,
+          mode: state.players.length > 2 ? 'multi' : 'pvp',
+          isRanked: humanLosers.length > 0, // Award points when defeating human opponents!
+          winner: { id: winner.id, name: winner.name, isBot: false },
+          losers: humanLosers,
+        });
+      }
+      return;
+    }
+
+    // 5) Schedule or reset the 5-second Nín! window timer
+    if (res.scheduleNinTimer && state.ninWindow) {
+      if (session.ninTimer) clearTimeout(session.ninTimer);
+      session.ninTimer = setTimeout(() => {
+        session.ninTimer = undefined;
+        void this.onNinWindowExpired(session);
+      }, NIN_WINDOW_MS);
+      session.ninTimer.unref();
+      return;
+    }
+
+    // 6) Schedule AFK safety timer for interactive prompts so nobody can stall the table
+    if (session.afkTimer) {
+      clearTimeout(session.afkTimer);
+      session.afkTimer = undefined;
+    }
+    if (
+      state.pendingDefuse ||
+      state.pendingFavor ||
+      state.pendingAlter ||
+      state.pendingLastChance
+    ) {
+      session.afkTimer = setTimeout(() => {
+        session.afkTimer = undefined;
+        void this.onPromptAfkTimeout(session);
+      }, AFK_PROMPT_MS);
+      session.afkTimer.unref();
+      return;
+    }
+
+    // 7) Schedule Bot Vịt turn if active player is a Bot!
+    this.scheduleBotTurnIfNeeded(session);
+  }
+
+  private async onNinWindowExpired(session: VitSession): Promise<void> {
+    const { state } = session;
+    if (!this.byMatchId.has(state.matchId) || !state.ninWindow) return;
+
+    const resolved = resolveNinWindow(state);
+    if (!resolved.ok) return;
+
+    // If resolution produced private intel (e.g. Soi 3 Lá / Combo Đôi), store it for ephemeral Xem Bài
+    // AND quietly try DMing the recipient so players with closed DMs NEVER miss secret peeks!
+    if (resolved.privateIntel && session.boardMessage) {
+      const recipient = state.players.find((p) => p.id === resolved.privateIntel?.recipientId);
+      if (recipient && !recipient.isBot) {
+        session.latestIntelByUser.set(recipient.id, resolved.privateIntel);
+        if (resolved.privateIntel.kind === 'peek_3') {
+          state.feed.push(`${recipient.name} đã soi 3 lá đỉnh! Bấm "Xem / Đánh Bài" để xem bí mật.`);
+          if (state.feed.length > 8) state.feed.shift();
+        }
+        try {
+          const user = await session.boardMessage.client.users.fetch(recipient.id);
+          await user.send(buildVitPrivateIntelPayload(resolved.privateIntel));
+        } catch {
+          // DMs closed — player will automatically receive the ephemeral preview when clicking Xem Bài!
+        }
+      }
+    }
+
+    await this.processActionResult(session, resolved);
+  }
+
+  private async onPromptAfkTimeout(session: VitSession): Promise<void> {
+    const { state } = session;
+    if (!this.byMatchId.has(state.matchId) || state.phase !== 'playing') return;
+
+    if (state.pendingDefuse) {
+      const p = state.players[state.pendingDefuse.seat];
+      const res = reinsertPendingBomb(state, p.id, 'random');
+      if (res.ok) await this.processActionResult(session, res);
+      return;
+    }
+    if (state.pendingLastChance) {
+      const p = state.players[state.pendingLastChance.seat];
+      const res = pullLastChanceTrigger(state, p.id);
+      if (res.ok) await this.processActionResult(session, res);
+      return;
+    }
+    if (state.pendingFavor) {
+      const p = state.players[state.pendingFavor.fromSeat];
+      const res = submitFavorCard(state, p.id, 0);
+      if (res.ok) await this.processActionResult(session, res);
+      return;
+    }
+    if (state.pendingAlter) {
+      const p = state.players[state.pendingAlter.seat];
+      const order = state.pendingAlter.topCards.map((_, i) => i);
+      const res = submitAlterOrder(state, p.id, order);
+      if (res.ok) await this.processActionResult(session, res);
+    }
+  }
+
+  private scheduleBotTurnIfNeeded(session: VitSession): void {
+    const { state } = session;
+    if (state.phase !== 'playing') return;
+    if (
+      state.ninWindow ||
+      state.pendingDefuse ||
+      state.pendingFavor ||
+      state.pendingAlter ||
+      state.pendingLastChance
+    ) {
+      return;
+    }
+    const active = state.players[state.currentTurn];
+    if (!active || !active.isBot || !active.alive) return;
+
+    if (session.botTimer) clearTimeout(session.botTimer);
+    session.botTimer = setTimeout(() => {
+      session.botTimer = undefined;
+      void this.runBotTurn(session);
+    }, 1500);
+    session.botTimer.unref();
+  }
+
+  private async runBotTurn(session: VitSession): Promise<void> {
+    const { state } = session;
+    if (!this.byMatchId.has(state.matchId) || state.phase !== 'playing') return;
+    const bot = state.players[state.currentTurn];
+    if (!bot || !bot.isBot || !bot.alive) return;
+
+    // Handle pending defuse for bot immediately
+    if (state.pendingDefuse && state.pendingDefuse.seat === bot.seat) {
+      const res = reinsertPendingBomb(state, bot.id, 'random');
+      if (res.ok) await this.processActionResult(session, res);
+      return;
+    }
+
+    const decision = decideVitNoBotAction(state, bot.seat);
+    let res: VitActionResult;
+    if (decision.type === 'card') {
+      res = playActionCard(state, bot.id, decision.cardId, decision.targetSeat);
+    } else if (decision.type === 'pair') {
+      res = playCombo(state, bot.id, {
+        kind: 'pair',
+        cardId: decision.cardId,
+        targetSeat: decision.targetSeat,
+      });
+    } else {
+      res = drawCardFromDeck(state, bot.id, false);
+    }
+
+    if (!res.ok) {
+      res = drawCardFromDeck(state, bot.id, false);
+    }
+
+    // If bot just defused Vịt Nổ or drew Vịt Đen first time -> reinsert automatically after 1.2s
+    await this.processActionResult(session, res);
+    if (state.pendingDefuse && state.pendingDefuse.seat === bot.seat) {
+      if (session.botTimer) clearTimeout(session.botTimer);
+      session.botTimer = setTimeout(() => {
+        session.botTimer = undefined;
+        const r = reinsertPendingBomb(state, bot.id, 'random');
+        if (r.ok) void this.processActionResult(session, r);
+      }, 1200);
+      session.botTimer.unref();
+    }
+  }
+
+  private async trySoftVoiceMute(
+    guild: NonNullable<Message['guild']>,
+    userId: string
+  ): Promise<void> {
+    try {
+      const me = guild.members.me;
+      if (!me?.permissions.has(PermissionFlagsBits.MuteMembers)) return;
+      const member = await guild.members.fetch(userId).catch(() => null);
+      if (!member?.voice.channel || member.voice.serverMute) return;
+      await member.voice.setMute(true, 'Phạt nổ Vịt Nổ (10 giây)');
+      const unmuteTimer = setTimeout(() => {
+        void member.voice.setMute(false, 'Hết 10 giây phạt Vịt Nổ').catch(() => {});
+      }, 10_000);
+      unmuteTimer.unref();
+    } catch {
+      // Gracefully skip if bot lacks role hierarchy or permissions
+    }
+  }
+}

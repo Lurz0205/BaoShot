@@ -1,0 +1,242 @@
+{
+  "card_vit_no": {
+    "file": "cards/vit_no.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_vit_den": {
+    "file": "cards/vit_den.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_dap_ngoi": {
+    "file": "cards/dap_ngoi.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_chong_giap_vit": {
+    "file": "cards/chong_giap_vit.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_nin": {
+    "file": "cards/nin.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_luon": {
+    "file": "cards/luon.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_di_don": {
+    "file": "cards/di_don.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_soi_3_la": {
+    "file": "cards/soi_3_la.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_xao_tung": {
+    "file": "cards/xao_tung.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_xin_deu": {
+    "file": "cards/xin_deu.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_chay_sap_mat": {
+    "file": "cards/chay_sap_mat.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_dao_chieu": {
+    "file": "cards/dao_chieu.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_moc_day": {
+    "file": "cards/moc_day.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_chi_dich_danh": {
+    "file": "cards/chi_dich_danh.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_xep_3_la": {
+    "file": "cards/xep_3_la.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_doi_dinh_day": {
+    "file": "cards/doi_dinh_day.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_dong_thue": {
+    "file": "cards/dong_thue.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_mu_tam_thoi": {
+    "file": "cards/mu_tam_thoi.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_dep_to_ong": {
+    "file": "cards/dep_to_ong.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_phao_dap": {
+    "file": "cards/phao_dap.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_tra_da": {
+    "file": "cards/tra_da.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_chao_gang": {
+    "file": "cards/chao_gang.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_loa_keo_keo": {
+    "file": "cards/loa_keo_keo.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_back": {
+    "file": "cards/card_back.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "card_blind": {
+    "file": "cards/card_blind.png",
+    "width": 32,
+    "height": 48,
+    "category": "cards"
+  },
+  "bg_vitno_table": {
+    "file": "backgrounds/table.png",
+    "width": 320,
+    "height": 200,
+    "category": "backgrounds"
+  },
+  "bg_vitno_lobby": {
+    "file": "backgrounds/lobby.png",
+    "width": 320,
+    "height": 200,
+    "category": "backgrounds"
+  },
+  "bg_vitno_victory": {
+    "file": "backgrounds/victory.png",
+    "width": 320,
+    "height": 200,
+    "category": "backgrounds"
+  },
+  "duck_mascot_idle": {
+    "file": "mascots/duck_idle.png",
+    "width": 48,
+    "height": 48,
+    "category": "mascots"
+  },
+  "duck_mascot_boom": {
+    "file": "mascots/duck_boom.png",
+    "width": 48,
+    "height": 48,
+    "category": "mascots"
+  },
+  "duck_mascot_safe": {
+    "file": "mascots/duck_safe.png",
+    "width": 48,
+    "height": 48,
+    "category": "mascots"
+  },
+  "vfx_boom_1": {
+    "file": "vfx/boom_1.png",
+    "width": 56,
+    "height": 56,
+    "category": "vfx"
+  },
+  "vfx_boom_2": {
+    "file": "vfx/boom_2.png",
+    "width": 56,
+    "height": 56,
+    "category": "vfx"
+  },
+  "vfx_defuse_spark": {
+    "file": "vfx/defuse_spark.png",
+    "width": 48,
+    "height": 48,
+    "category": "vfx"
+  },
+  "vfx_nin_stamp": {
+    "file": "vfx/nin_stamp.png",
+    "width": 96,
+    "height": 40,
+    "category": "vfx"
+  },
+  "vfx_revolver_cylinder": {
+    "file": "vfx/revolver_cylinder.png",
+    "width": 40,
+    "height": 40,
+    "category": "vfx"
+  },
+  "badge_tax": {
+    "file": "badges/tax.png",
+    "width": 14,
+    "height": 14,
+    "category": "badges"
+  },
+  "badge_blind": {
+    "file": "badges/blind.png",
+    "width": 14,
+    "height": 14,
+    "category": "badges"
+  },
+  "badge_armor": {
+    "file": "badges/armor.png",
+    "width": 14,
+    "height": 14,
+    "category": "badges"
+  },
+  "badge_dead": {
+    "file": "badges/dead.png",
+    "width": 14,
+    "height": 14,
+    "category": "badges"
+  }
+}

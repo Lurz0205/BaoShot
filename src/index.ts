@@ -1,10 +1,76 @@
 import 'dotenv/config';
-import { Client, Events, GatewayIntentBits, MessageFlags, REST, Routes } from 'discord.js';
+import {
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  Client,
+  EmbedBuilder,
+  Events,
+  GatewayIntentBits,
+  MessageFlags,
+  REST,
+  Routes,
+} from 'discord.js';
 import { startHealthServer } from './health';
 import { loadSpriteLibrary } from './render/surface';
 import { ALL_COMMANDS } from './bot/commands';
 import { GameSessionManager } from './bot/session-manager';
 import { syncApplicationPixelEmojis } from './bot/pixel-emojis';
+import { loadVitNoSprites } from './games/vit-no/sprites';
+import { VitNoSessionManager } from './games/vit-no/session-manager';
+import { buildVitRulesEmbed } from './games/vit-no/payload';
+
+function buildPlayHubPayload() {
+  const embed = new EmbedBuilder()
+    .setColor(0xd99b26)
+    .setTitle('SẢNH SÒNG NGẦM BAOSHOT')
+    .setDescription(
+      [
+        'Chào mừng bạn vào sảnh tổng hợp **BaoShot** — chọn trò chơi bên dưới để mở bàn ngay trong kênh này:',
+        '',
+        '• **Vịt Nổ (2–6 người + Bot Vịt):** Đấu trí rút bài, 23 lá bài bản gốc + Gói Mở Rộng, chặn chồng **Nín! 5 giây** và **Bóp Cò Liều Mạng 1/6**.',
+        '• **Cò Quay Shotgun (1–4 người):** Đấu súng shotgun sinh tử, 10 món đồ chiến thuật, xếp hạng 8 bậc.',
+        '',
+        '_Mẹo: Vào sẵn kênh thoại trước khi bấm mở bàn để tự động bật âm thanh & giọng đọc!_',
+      ].join('\n')
+    );
+
+  const rowGames = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId('hub:vitno')
+      .setLabel('Chơi Vịt Nổ (2-6P)')
+      .setStyle(ButtonStyle.Danger),
+    new ButtonBuilder()
+      .setCustomId('hub:coquay_solo')
+      .setLabel('Cò Quay Solo')
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId('hub:coquay_pvp')
+      .setLabel('Cò Quay PvP')
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId('hub:coquay_multi')
+      .setLabel('Cò Quay Multi')
+      .setStyle(ButtonStyle.Primary)
+  );
+
+  const rowMeta = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId('hub:profile')
+      .setLabel('Hồ Sơ & 16 Avatar')
+      .setStyle(ButtonStyle.Success),
+    new ButtonBuilder()
+      .setCustomId('hub:bxh')
+      .setLabel('Bảng Xếp Hạng')
+      .setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId('hub:vitno_rules')
+      .setLabel('Luật Vịt Nổ')
+      .setStyle(ButtonStyle.Secondary)
+  );
+
+  return { embeds: [embed], components: [rowGames, rowMeta] };
+}
 
 async function registerSlashCommands(
   token: string,
@@ -88,9 +154,12 @@ async function registerSlashCommands(
 }
 
 async function bootstrap(): Promise<void> {
-  // 1) Preload all pixel art PNG sprites into RAM once (< 1.5MB total)
+  // 1) Preload all pixel art PNG sprites into RAM once (< 2MB total)
   const sprites = loadSpriteLibrary();
-  console.log(`[assets] Loaded ${Object.keys(sprites).length} pixel art sprites into memory`);
+  const vitSprites = loadVitNoSprites();
+  console.log(
+    `[assets] Loaded ${Object.keys(sprites).length} Cò Quay sprites + ${Object.keys(vitSprites).length} Vịt Nổ sprites into memory`
+  );
 
   // 2) Start hidden Render Free Tier keep-alive endpoint (GET /health -> 200 OK)
   await startHealthServer(Number(process.env.PORT) || 3000);
@@ -118,6 +187,11 @@ async function bootstrap(): Promise<void> {
   const sessions = new GameSessionManager();
   sessions.startGc();
 
+  const vitno = new VitNoSessionManager(sessions.economy, sessions.voice, (ix, targetMatchId) =>
+    sessions.openSharedProfileEditor(ix, targetMatchId)
+  );
+  vitno.startGc();
+
   const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
   });
@@ -143,8 +217,48 @@ async function bootstrap(): Promise<void> {
   client.on(Events.InteractionCreate, async (interaction) => {
     try {
       if (interaction.isChatInputCommand()) {
+        if (interaction.commandName === 'play') {
+          await interaction.reply(buildPlayHubPayload());
+          return;
+        }
+        if (interaction.commandName === 'vitno') {
+          await vitno.handleSlashCommand(interaction);
+          return;
+        }
         await sessions.handleSlashCommand(interaction);
       } else if (interaction.isButton() || interaction.isStringSelectMenu()) {
+        if (interaction.isButton() && interaction.customId.startsWith('hub:')) {
+          switch (interaction.customId) {
+            case 'hub:vitno':
+              await vitno.openLobby(interaction, { maxPlayers: 6 });
+              return;
+            case 'hub:coquay_solo':
+              await sessions.openQuickCoquayLobby(interaction, 'dealer');
+              return;
+            case 'hub:coquay_pvp':
+              await sessions.openQuickCoquayLobby(interaction, 'pvp');
+              return;
+            case 'hub:coquay_multi':
+              await sessions.openQuickCoquayLobby(interaction, 'multi');
+              return;
+            case 'hub:profile':
+              await sessions.openSharedProfileEditor(interaction, 'global');
+              return;
+            case 'hub:bxh':
+              await sessions.openSharedLeaderboard(interaction);
+              return;
+            case 'hub:vitno_rules':
+              await interaction.reply({
+                embeds: [buildVitRulesEmbed()],
+                flags: MessageFlags.Ephemeral,
+              });
+              return;
+          }
+        }
+        if (interaction.customId.startsWith('vn:')) {
+          await vitno.handleComponentInteraction(interaction);
+          return;
+        }
         await sessions.handleComponentInteraction(interaction);
       } else if (interaction.isModalSubmit()) {
         await sessions.handleModalSubmit(interaction);
@@ -165,6 +279,7 @@ async function bootstrap(): Promise<void> {
 
   const shutdown = () => {
     sessions.stopGc();
+    vitno.stopGc();
     client.destroy();
     process.exit(0);
   };

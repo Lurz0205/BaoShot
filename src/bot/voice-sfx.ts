@@ -215,7 +215,9 @@ function transcodeMp3ToOggOpus(mp3Buffer: Buffer): Promise<Buffer> {
  */
 export class VoiceSfxManager {
   private readonly guilds = new Map<string, GuildVoiceState>();
+  private readonly guildAudioModes = new Map<string, 'off' | 'sfx' | 'sfx_tts'>();
   private readonly sfxBank = new Map<SoundEffectKind, Buffer>();
+  private readonly vitnoSfxBank = new Map<string, Buffer>();
   private readonly staticClipBank = new Map<string, Buffer>();
   private readonly matchVoiceBanks = new Map<string, Map<string, Buffer>>();
   private readonly ttsOggCache = new Map<string, Buffer>();
@@ -236,6 +238,16 @@ export class VoiceSfxManager {
       }
     }
 
+    // Optional dedicated Vịt Nổ SFX overrides (drop .ogg files into assets/audio/vitno/)
+    const vitnoDir = path.join(audioDir, 'vitno');
+    if (fs.existsSync(vitnoDir)) {
+      for (const file of fs.readdirSync(vitnoDir)) {
+        if (!file.endsWith('.ogg')) continue;
+        const id = file.slice(0, -4);
+        this.vitnoSfxBank.set(id, fs.readFileSync(path.join(vitnoDir, file)));
+      }
+    }
+
     const ttsDir = path.join(audioDir, 'tts');
     if (fs.existsSync(ttsDir)) {
       for (const file of fs.readdirSync(ttsDir)) {
@@ -244,6 +256,88 @@ export class VoiceSfxManager {
         this.staticClipBank.set(id, fs.readFileSync(path.join(ttsDir, file)));
       }
     }
+  }
+
+  getAudioMode(guildId?: string): 'off' | 'sfx' | 'sfx_tts' {
+    if (!guildId || !this.guilds.has(guildId)) return 'off';
+    return this.guildAudioModes.get(guildId) ?? 'sfx_tts';
+  }
+
+  setAudioMode(guildId: string | undefined, mode: 'off' | 'sfx' | 'sfx_tts'): void {
+    if (!guildId) return;
+    this.guildAudioModes.set(guildId, mode);
+    if (mode === 'off') {
+      this.leaveGuild(guildId);
+    }
+  }
+
+  /**
+   * Plays a public-only Vịt Nổ SFX and/or TTS cue respecting the guild's 3-level mode:
+   * - 'off': silent
+   * - 'sfx': SFX only (no TTS)
+   * - 'sfx_tts': SFX + Edge Neural Vietnamese public narration
+   */
+  playVitNoCue(
+    guildId: string | undefined,
+    cue: {
+      sfx?:
+        | 'draw_safe'
+        | 'play_card'
+        | 'nin'
+        | 'boom'
+        | 'defuse'
+        | 'last_chance_win'
+        | 'last_chance_boom'
+        | 'victory';
+      publicVoiceText?: string;
+    }
+  ): boolean {
+    if (!guildId) return false;
+    const state = this.guilds.get(guildId);
+    if (!state) return false;
+    const mode = this.getAudioMode(guildId);
+    if (mode === 'off') return false;
+    this.ensureBanksLoaded();
+
+    const fallbackMap: Record<string, SoundEffectKind> = {
+      draw_safe: 'shell_drop',
+      play_card: 'item_inverter',
+      nin: 'item_jammer',
+      boom: 'live_shot',
+      defuse: 'item_handsaw',
+      last_chance_win: 'blank_shot',
+      last_chance_boom: 'live_shot',
+      victory: 'item_beer',
+    };
+
+    let queued = false;
+    if (cue.sfx) {
+      const customBuf = this.vitnoSfxBank.get(cue.sfx);
+      const fallbackKind = fallbackMap[cue.sfx];
+      const sfxBuf = customBuf ?? (fallbackKind ? this.sfxBank.get(fallbackKind) : undefined);
+      if (sfxBuf) {
+        state.queue.length = 0;
+        state.currentResource = null;
+        state.processing = false;
+        if (state.player.state.status !== AudioPlayerStatus.Idle) {
+          state.player.stop(true);
+        }
+        state.queue.push({ type: 'buffer', ogg: sfxBuf, label: `vitno_sfx:${cue.sfx}` });
+        queued = true;
+      }
+    }
+
+    if (mode === 'sfx_tts' && cue.publicVoiceText && cue.publicVoiceText.trim().length > 0) {
+      for (const chunk of splitTtsChunks(cue.publicVoiceText)) {
+        state.queue.push({ type: 'tts_dynamic', text: chunk });
+        queued = true;
+      }
+    }
+
+    if (queued) {
+      void this.pumpQueue(guildId);
+    }
+    return queued;
   }
 
   getLoadedStaticClipCount(): number {

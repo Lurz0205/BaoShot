@@ -138,4 +138,75 @@ export const coquayCommand = new SlashCommandBuilder()
       .setDescription('Đóng bàn Cò Quay Shotgun đang mở trong kênh nhắn tin này.')
   );
 
-export const ALL_COMMANDS = [coquayCommand];
+export const playCommand = new SlashCommandBuilder()
+  .setName('play')
+  .setDescription('Mở sảnh tổng hợp BaoShot: chọn Cò Quay Shotgun, Vịt Nổ, Hồ Sơ hoặc Bảng Xếp Hạng.');
+
+export const vitnoCommand = new SlashCommandBuilder()
+  .setName('vitno')
+  .setDescription('Chơi Vịt Nổ (2 đến 6 người + Bot Vịt) phong cách sòng ngầm retro pixel.')
+  .addSubcommand((sub) =>
+    sub
+      .setName('choi')
+      .setDescription('Mở bàn Vịt Nổ mới trong kênh này (có thể bật/tắt Gói Mở Rộng & Bóp Cò ở sảnh).')
+      .addIntegerOption((opt) =>
+        opt
+          .setName('so_nguoi')
+          .setDescription('Số ghế tối đa của bàn từ 2 đến 6 người. Mặc định là 4 người.')
+          .addChoices(
+            { name: '2 người', value: 2 },
+            { name: '3 người', value: 3 },
+            { name: '4 người', value: 4 },
+            { name: '5 người', value: 5 },
+            { name: '6 người', value: 6 }
+          )
+          .setRequired(false)
+      )
+      .addBooleanOption((opt) =>
+        opt
+          .setName('goi_mo_rong')
+          .setDescription('Bật 10 lá Gói Mở Rộng (Vịt Đen Hạt Nhân, Chồng Giáp Vịt, Đóng Thuế...). Mặc định bật.')
+          .setRequired(false)
+      )
+      .addBooleanOption((opt) =>
+        opt
+          .setName('bop_co')
+          .setDescription('Bật Bóp Cò Liều Mạng 1/6 khi hết Dập Ngòi. Mặc định bật.')
+          .setRequired(false)
+      )
+      .addBooleanOption((opt) =>
+        opt
+          .setName('hinh_phat')
+          .setDescription('Bật phạt tắt mic 10 giây trong kênh thoại khi nổ Vịt. Mặc định bật.')
+          .setRequired(false)
+      )
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName('voice')
+      .setDescription('Chuyển chế độ âm thanh Vịt Nổ: Tắt, Chỉ SFX hoặc SFX + Giọng Đọc TTS.')
+      .addStringOption((opt) =>
+        opt
+          .setName('che_do')
+          .setDescription('Chọn trực tiếp chế độ âm thanh (bỏ trống để chuyển vòng).')
+          .addChoices(
+            { name: 'Tắt âm thanh', value: 'off' },
+            { name: 'Chỉ SFX (không giọng đọc)', value: 'sfx' },
+            { name: 'SFX + Giọng Đọc TTS', value: 'sfx_tts' }
+          )
+          .setRequired(false)
+      )
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName('luat')
+      .setDescription('Xem luật chơi Vịt Nổ, danh sách 23 lá bài, Combo và cơ chế Bóp Cò Liều Mạng.')
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName('dong')
+      .setDescription('Đóng bàn Vịt Nổ đang mở trong kênh nhắn tin này.')
+  );
+
+export const ALL_COMMANDS = [playCommand, coquayCommand, vitnoCommand];
+

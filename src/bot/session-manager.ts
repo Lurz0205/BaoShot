@@ -683,16 +683,18 @@ export class GameSessionManager {
     this.sessionsByMatchId.set(matchId, session);
   }
 
-  private async handleLeaderboardCommand(
-    interaction: ChatInputCommandInteraction
+  async openSharedLeaderboard(
+    interaction: ChatInputCommandInteraction | ButtonInteraction
   ): Promise<void> {
-    await interaction.deferReply();
+    await interaction.deferReply({
+      flags: interaction.isButton() ? MessageFlags.Ephemeral : undefined,
+    });
     const guildId = interaction.guildId ?? undefined;
     const callerName = getDisplayName(interaction.member, interaction.user.username);
     const callerPoints = this.economy.getPlayerPoints(guildId, interaction.user.id, callerName);
     const entries = this.economy.getTopLeaderboard(guildId, 10);
     const callerRank = this.economy.getPlayerRank(guildId, interaction.user.id);
-    const serverName = interaction.guild?.name ?? 'CÒ QUAY';
+    const serverName = interaction.guild?.name ?? 'BAOSHOT';
 
     const payload = buildLeaderboardPayload({
       entries,
@@ -701,6 +703,12 @@ export class GameSessionManager {
       callerPoints,
     });
     await interaction.editReply(payload);
+  }
+
+  private async handleLeaderboardCommand(
+    interaction: ChatInputCommandInteraction
+  ): Promise<void> {
+    await this.openSharedLeaderboard(interaction);
   }
 
   private async handleRankCommand(
@@ -723,8 +731,9 @@ export class GameSessionManager {
     await interaction.editReply(payload);
   }
 
-  private async handleProfileCommand(
-    interaction: ChatInputCommandInteraction
+  async openSharedProfileEditor(
+    interaction: ChatInputCommandInteraction | ButtonInteraction,
+    targetMatchId = 'global'
   ): Promise<void> {
     const guildId = interaction.guildId ?? undefined;
     const fallbackName = getDisplayName(interaction.member, interaction.user.username);
@@ -740,12 +749,92 @@ export class GameSessionManager {
       playerName: draft.name,
       selectedSpriteKey: draft.avatarSprite,
       isFirstSetup: draft.isFirstSetup,
-      targetMatchId: 'global',
+      targetMatchId,
     });
     await interaction.reply({
       ...payload,
       flags: MessageFlags.Ephemeral,
     });
+  }
+
+  async openQuickCoquayLobby(
+    interaction: ButtonInteraction,
+    mode: 'dealer' | 'pvp' | 'multi'
+  ): Promise<void> {
+    const channelId = interaction.channelId;
+    const existing = this.sessionsByChannel.get(channelId);
+    if (existing && existing.state.phase !== 'finished') {
+      await interaction.reply({
+        content:
+          'Kênh này đang có một bàn **Cò Quay Shotgun** hoạt động rồi. Hãy chơi tiếp hoặc dùng `/coquay dong` để đóng bàn cũ trước.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const hostVoice = getMemberVoiceChannel(interaction.member);
+    if (existing) {
+      this.deleteSession(channelId, Boolean(hostVoice));
+    }
+
+    const guildId = interaction.guildId ?? undefined;
+    const rawHostName = getDisplayName(interaction.member, interaction.user.username);
+    const hostProfile = this.getPlayerProfileOrFallback(guildId, interaction.user.id, rawHostName);
+    const hostName = hostProfile.name;
+    const hostRank = this.getPlayerRankSnapshot(guildId, interaction.user.id, hostName);
+
+    await interaction.deferReply();
+    if (hostVoice && guildId) {
+      await this.voice.joinChannel(hostVoice).catch(() => {});
+    }
+
+    const matchId = crypto.randomBytes(4).toString('hex');
+    const state = createMatch({
+      matchId,
+      channelId,
+      guildId,
+      hostId: interaction.user.id,
+      hostName,
+      hostAvatarSprite: hostProfile.avatarSprite,
+      hostRankTierId: hostRank.rankTierId,
+      hostRankPoints: hostRank.rankPoints,
+      mode,
+      maxRounds: mode === 'multi' ? 1 : 3,
+      maxPlayers: mode === 'multi' ? 4 : 2,
+      isRanked: true,
+      enablePenalty: true,
+    });
+
+    const { payload, media } = this.buildPayloadWithMeta(state, false);
+    const replyMsg = await interaction.editReply(payload);
+    state.messageId = replyMsg.id;
+
+    if (guildId && this.voice.isConnected(guildId)) {
+      this.voice.scheduleSyncedAudio(guildId, {
+        delayMs: 0,
+        voiceCue: {
+          clipId: 'lobby_open',
+          fallbackText: 'Phòng chờ đã mở rồi. Mọi người bấm nhập tên và sẵn sàng để bắt đầu nhé.',
+        },
+      });
+    }
+
+    const session: ActiveSession = {
+      state,
+      dealerMemory: createDealerMemory(),
+      boardMessage: replyMsg,
+      currentMediaIsGif: media.isAnimated,
+      busy: false,
+      lastPrivateMsg: new Map(),
+    };
+    this.sessionsByChannel.set(channelId, session);
+    this.sessionsByMatchId.set(matchId, session);
+  }
+
+  private async handleProfileCommand(
+    interaction: ChatInputCommandInteraction
+  ): Promise<void> {
+    await this.openSharedProfileEditor(interaction, 'global');
   }
 
   private async handleVoiceSlashCommand(
