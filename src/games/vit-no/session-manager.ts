@@ -26,6 +26,7 @@ import {
   getPlayerSeatByUserId,
   joinOrReadyVitNoPlayer,
   leaveVitNoLobby,
+  pickLeastValuableCardIndex,
   playActionCard,
   playBlindCardSlot,
   playCombo,
@@ -59,6 +60,21 @@ import {
   type VitPrivateIntel,
 } from './types';
 
+type RepliableVitInteraction =
+  | ChatInputCommandInteraction
+  | ButtonInteraction
+  | StringSelectMenuInteraction;
+
+interface SavedUserInteraction {
+  interaction: RepliableVitInteraction;
+  savedAt: number;
+}
+
+interface TrackedEphemeralMsg {
+  interaction: RepliableVitInteraction;
+  messageId: string;
+}
+
 interface VitSession {
   state: VitNoState;
   boardMessage?: Message;
@@ -69,11 +85,18 @@ interface VitSession {
   afkTimer?: NodeJS.Timeout;
   botTimer?: NodeJS.Timeout;
   busy: boolean;
+  /** Counts Nín! clicks queued while GIF+TTS are playing so ninTimer never expires prematurely */
+  queuedNinRequests: number;
   latestIntelByUser: Map<string, VitPrivateIntel>;
+  /** Latest Discord interaction per user (valid ~15 min) for auto-sending private hands, Soi 3 Lá, steal notices & prompts */
+  lastInteractionByUser: Map<string, SavedUserInteraction>;
+  /** Tracks each user's latest ephemeral hand message so we collapse/replace it cleanly below the refreshed board */
+  privateHandMsgByUser: Map<string, TrackedEphemeralMsg>;
 }
 
 const SESSION_IDLE_TTL_MS = 20 * 60 * 1000;
-const AFK_PROMPT_MS = 22_000;
+const INTERACTION_TOKEN_TTL_MS = 14 * 60 * 1000;
+const AFK_PROMPT_MS = 90_000;
 const GIF_SETTLE_BUFFER_MS = 280;
 const MAX_AUDIO_LOCK_WAIT_MS = 9000;
 
@@ -240,6 +263,183 @@ export class VitNoSessionManager {
     ]);
   }
 
+  private rememberUserInteraction(
+    session: VitSession,
+    userId: string,
+    interaction: RepliableVitInteraction
+  ): void {
+    session.lastInteractionByUser.set(userId, { interaction, savedAt: Date.now() });
+  }
+
+  private getFreshUserInteraction(
+    session: VitSession,
+    userId: string
+  ): RepliableVitInteraction | undefined {
+    const entry = session.lastInteractionByUser.get(userId);
+    if (!entry) return undefined;
+    if (Date.now() - entry.savedAt > INTERACTION_TOKEN_TTL_MS) {
+      session.lastInteractionByUser.delete(userId);
+      return undefined;
+    }
+    return entry.interaction;
+  }
+
+  private clearAfkTimer(session: VitSession): void {
+    if (session.afkTimer) {
+      clearTimeout(session.afkTimer);
+      session.afkTimer = undefined;
+    }
+  }
+
+  private refreshAfkTimer(session: VitSession): void {
+    this.clearAfkTimer(session);
+    const { state } = session;
+    if (
+      state.phase !== 'playing' ||
+      (!state.pendingDefuse &&
+        !state.pendingFavor &&
+        !state.pendingAlter &&
+        !state.pendingLastChance)
+    ) {
+      return;
+    }
+    session.afkTimer = setTimeout(() => {
+      session.afkTimer = undefined;
+      void this.enqueueAction(session, async () => {
+        await this.onPromptAfkTimeout(session);
+      });
+    }, AFK_PROMPT_MS);
+    session.afkTimer.unref();
+  }
+
+  private async collapseOldPrivateHand(session: VitSession, userId: string): Promise<void> {
+    const prev = session.privateHandMsgByUser.get(userId);
+    if (!prev) return;
+    session.privateHandMsgByUser.delete(userId);
+    try {
+      await prev.interaction.webhook.deleteMessage(prev.messageId);
+    } catch {
+      await prev.interaction.webhook
+        .editMessage(prev.messageId, {
+          content: '-# *(Bộ bài cũ đã được cập nhật mới ngay dưới bàn chơi)*',
+          embeds: [],
+          files: [],
+          components: [],
+          attachments: [],
+        })
+        .catch(() => {});
+    }
+  }
+
+  /**
+   * Sends a fresh ephemeral Private Hand (grouped cards + direct play box) positioned RIGHT BELOW
+   * the latest Board message so the player never has to click "Xem / Đánh Bài" every turn!
+   */
+  private async refreshPrivateHandBelowBoard(
+    session: VitSession,
+    userId: string,
+    privateNotice?: string
+  ): Promise<boolean> {
+    const { state } = session;
+    if (state.phase !== 'playing') return false;
+    const seat = getPlayerSeatByUserId(state, userId);
+    if (seat === null) return false;
+    const player = state.players[seat];
+    if (!player || !player.alive || player.isBot) return false;
+
+    const saved = this.getFreshUserInteraction(session, userId);
+    if (!saved) return false;
+
+    await this.collapseOldPrivateHand(session, userId);
+
+    const payload = buildVitPrivateHandPayload(state, seat, { privateNotice });
+    try {
+      const sent = await saved.followUp({
+        ...payload,
+        flags: MessageFlags.Ephemeral,
+      });
+      if (sent && 'id' in sent && typeof sent.id === 'string') {
+        session.privateHandMsgByUser.set(userId, { interaction: saved, messageId: sent.id });
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Auto-delivers a standalone private card preview (e.g. Soi 3 Lá) ephemerally without requiring a button click.
+   */
+  private async deliverPrivateIntelAuto(
+    session: VitSession,
+    intel: VitPrivateIntel
+  ): Promise<boolean> {
+    const recipient = session.state.players.find((p) => p.id === intel.recipientId);
+    if (!recipient || recipient.isBot) return true;
+
+    const saved = this.getFreshUserInteraction(session, intel.recipientId);
+    if (!saved) {
+      session.latestIntelByUser.set(intel.recipientId, intel);
+      return false;
+    }
+    try {
+      await saved.followUp({
+        ...buildVitPrivateIntelPayload(intel),
+        flags: MessageFlags.Ephemeral,
+      });
+      session.latestIntelByUser.delete(intel.recipientId);
+      return true;
+    } catch {
+      session.latestIntelByUser.set(intel.recipientId, intel);
+      return false;
+    }
+  }
+
+  /**
+   * Auto-pushes interactive private prompts (Giấu Vịt, Nộp 1 Lá Xin Đểu, Xếp 3 Lá) directly below the board!
+   */
+  private async deliverPendingPromptAuto(session: VitSession): Promise<void> {
+    const { state } = session;
+    if (state.pendingDefuse) {
+      const actor = state.players[state.pendingDefuse.seat];
+      if (actor && !actor.isBot) {
+        const saved = this.getFreshUserInteraction(session, actor.id);
+        if (saved) {
+          await saved
+            .followUp({ ...buildVitDefusePlacePayload(state), flags: MessageFlags.Ephemeral })
+            .catch(() => {});
+        }
+      }
+      return;
+    }
+    if (state.pendingFavor) {
+      const victim = state.players[state.pendingFavor.fromSeat];
+      if (victim && !victim.isBot) {
+        const saved = this.getFreshUserInteraction(session, victim.id);
+        if (saved) {
+          await saved
+            .followUp({
+              ...buildVitFavorPickerPayload(state, state.pendingFavor.fromSeat),
+              flags: MessageFlags.Ephemeral,
+            })
+            .catch(() => {});
+        }
+      }
+      return;
+    }
+    if (state.pendingAlter) {
+      const actor = state.players[state.pendingAlter.seat];
+      if (actor && !actor.isBot) {
+        const saved = this.getFreshUserInteraction(session, actor.id);
+        if (saved) {
+          await saved
+            .followUp({ ...buildVitAlterPickerPayload(state), flags: MessageFlags.Ephemeral })
+            .catch(() => {});
+        }
+      }
+    }
+  }
+
   /**
    * Updates the single board message with ZERO GIF replay:
    * Whenever the new frame OR the currently displayed message is an animated GIF,
@@ -358,8 +558,12 @@ export class VitNoSessionManager {
       currentMediaIsGif: media.isAnimated,
       actionChain: Promise.resolve(),
       busy: false,
+      queuedNinRequests: 0,
       latestIntelByUser: new Map(),
+      lastInteractionByUser: new Map(),
+      privateHandMsgByUser: new Map(),
     };
+    this.rememberUserInteraction(session, interaction.user.id, interaction);
 
     let msg: Message;
     if (interaction.isChatInputCommand()) {
@@ -503,6 +707,8 @@ export class VitNoSessionManager {
     const guildId = state.guildId;
     const userId = interaction.user.id;
     const fallbackName = getDisplayName(interaction.member, interaction.user.username);
+    // Keep a fresh interaction token (~15 min TTL) for auto-delivering private hands, Soi 3 Lá & notices!
+    this.rememberUserInteraction(session, userId, interaction);
 
     if (interaction.isButton()) {
       switch (parsed.action) {
@@ -657,7 +863,7 @@ export class VitNoSessionManager {
           await interaction.deferUpdate();
           void this.enqueueAction(session, async () => {
             const res = startVitNoMatch(state);
-            if (res.ok) await this.processActionResult(session, res);
+            if (res.ok) await this.processActionResult(session, res, { refreshAllHumanHands: true });
           });
           return true;
         }
@@ -666,9 +872,10 @@ export class VitNoSessionManager {
           await interaction.deferUpdate();
           void this.enqueueAction(session, async () => {
             this.clearSessionTimers(session);
+            session.queuedNinRequests = 0;
             state.phase = 'lobby';
             const res = startVitNoMatch(state);
-            if (res.ok) await this.processActionResult(session, res);
+            if (res.ok) await this.processActionResult(session, res, { refreshAllHumanHands: true });
           });
           return true;
         }
@@ -682,8 +889,13 @@ export class VitNoSessionManager {
             });
             return true;
           }
+          await this.collapseOldPrivateHand(session, userId);
           const handPayload = buildVitPrivateHandPayload(state, seat);
           await interaction.reply({ ...handPayload, flags: MessageFlags.Ephemeral });
+          const replyMsg = await interaction.fetchReply().catch(() => null);
+          if (replyMsg) {
+            session.privateHandMsgByUser.set(userId, { interaction, messageId: replyMsg.id });
+          }
 
           const pendingIntel = session.latestIntelByUser.get(userId);
           if (pendingIntel) {
@@ -729,27 +941,59 @@ export class VitNoSessionManager {
           void this.enqueueAction(session, async () => {
             const res = drawCardFromDeck(state, userId, false);
             if (!res.ok) return;
-            if (res.privateIntel && res.privateIntel.recipientId === userId) {
-              session.latestIntelByUser.set(userId, res.privateIntel);
-              await interaction
-                .followUp({ ...buildVitPrivateIntelPayload(res.privateIntel), flags: MessageFlags.Ephemeral })
-                .catch(() => {});
-            }
-            await this.processActionResult(session, res);
+            await this.processActionResult(session, res, { refreshHandUserIds: [userId] });
           });
           return true;
         }
 
         case 'nin': {
-          // Nín! counter can interrupt during an open 5s Nín! window!
-          const res = playNinCounter(state, userId);
-          if (!res.ok) {
-            await interaction.reply({ content: res.error!, flags: MessageFlags.Ephemeral });
+          // Validate synchronously so invalid clicks get immediate error,
+          // while valid clicks work EVEN DURING active GIF + TTS and execute cleanly right after playback!
+          if (state.phase !== 'playing' || !state.ninWindow) {
+            await interaction.reply({
+              content: 'Hiện không có lá bài nào đang trong cửa sổ chờ Nín!.',
+              flags: MessageFlags.Ephemeral,
+            });
             return true;
           }
-          await interaction.deferUpdate();
+          const seat = getPlayerSeatByUserId(state, userId);
+          if (seat === null || !state.players[seat].alive) {
+            await interaction.reply({
+              content: 'Chỉ người chơi còn sống trên bàn mới được thả Nín!.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return true;
+          }
+          if (!state.players[seat].hand.includes('nin')) {
+            await interaction.reply({
+              content: 'Bạn không có lá **Nín!** nào trên tay để chặn.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return true;
+          }
+
+          if (session.ninTimer) {
+            clearTimeout(session.ninTimer);
+            session.ninTimer = undefined;
+          }
+          session.queuedNinRequests += 1;
+
+          if (session.busy) {
+            await interaction.reply({
+              content:
+                'Đã nhận lệnh **NÍN!** — hệ thống sẽ chặn ngay sau khi hoạt ảnh & giọng đọc hiện tại chạy xong!',
+              flags: MessageFlags.Ephemeral,
+            });
+          } else {
+            await interaction.deferUpdate();
+          }
+
           void this.enqueueAction(session, async () => {
-            await this.processActionResult(session, res);
+            session.queuedNinRequests = Math.max(0, session.queuedNinRequests - 1);
+            const res = playNinCounter(state, userId);
+            if (res.ok) {
+              await this.processActionResult(session, res, { refreshHandUserIds: [userId] });
+            }
           });
           return true;
         }
@@ -801,10 +1045,11 @@ export class VitNoSessionManager {
             });
             return true;
           }
+          this.clearAfkTimer(session);
           await interaction.deferUpdate();
           void this.enqueueAction(session, async () => {
             const res = pullLastChanceTrigger(state, userId);
-            if (res.ok) await this.processActionResult(session, res);
+            if (res.ok) await this.processActionResult(session, res, { refreshHandUserIds: [userId] });
           });
           return true;
         }
@@ -817,6 +1062,7 @@ export class VitNoSessionManager {
             });
             return true;
           }
+          this.refreshAfkTimer(session);
           await interaction.reply({
             ...buildVitDefusePlacePayload(state),
             flags: MessageFlags.Ephemeral,
@@ -832,6 +1078,7 @@ export class VitNoSessionManager {
             });
             return true;
           }
+          this.refreshAfkTimer(session);
           await interaction.reply({
             ...buildVitFavorPickerPayload(state, state.pendingFavor.fromSeat),
             flags: MessageFlags.Ephemeral,
@@ -847,6 +1094,7 @@ export class VitNoSessionManager {
             });
             return true;
           }
+          this.refreshAfkTimer(session);
           await interaction.reply({
             ...buildVitAlterPickerPayload(state),
             flags: MessageFlags.Ephemeral,
@@ -901,6 +1149,7 @@ export class VitNoSessionManager {
               });
               return true;
             }
+            session.privateHandMsgByUser.delete(userId);
             await interaction.update({
               content: session.busy
                 ? `Đã nhận lệnh đánh **${meta.name}** lên **${aliveOpps[0].name}** — sẽ tự chạy ngay sau khi hoạt ảnh/giọng đọc hiện tại xong!`
@@ -916,6 +1165,7 @@ export class VitNoSessionManager {
             return true;
           }
 
+          session.privateHandMsgByUser.delete(userId);
           await interaction.update({
             content: session.busy
               ? `Đã nhận lệnh đánh **${meta.name}** — sẽ tự chạy ngay sau khi hoạt ảnh/giọng đọc hiện tại xong!`
@@ -934,6 +1184,7 @@ export class VitNoSessionManager {
         case 'play_target': {
           const cardId = parsed.extra as VitCardId;
           const targetSeat = Number(value);
+          session.privateHandMsgByUser.delete(userId);
           await interaction.update({
             content: `Đã đánh **${VIT_CARD_CATALOG[cardId].name}** lên **${state.players[targetSeat]?.name}**!`,
             components: [],
@@ -947,6 +1198,7 @@ export class VitNoSessionManager {
 
         case 'play_blind': {
           const slotIdx = Number(value);
+          session.privateHandMsgByUser.delete(userId);
           await interaction.update({
             content: `Bạn đã đánh mù lá ở vị trí **#${slotIdx + 1}**! Xem kết quả trên bàn chính.`,
             components: [],
@@ -961,6 +1213,7 @@ export class VitNoSessionManager {
         }
 
         case 'defuse_place': {
+          this.clearAfkTimer(session);
           const pos = value as 'top' | 'pos2' | 'pos3' | 'pos4' | 'mid' | 'bottom' | 'random';
           await interaction.update({
             content: 'Đã giấu bí mật lá Vịt trở lại xấp bài rút! Không ai biết vị trí bạn vừa chọn.',
@@ -968,25 +1221,37 @@ export class VitNoSessionManager {
           });
           void this.enqueueAction(session, async () => {
             const res = reinsertPendingBomb(state, userId, pos);
-            if (res.ok) await this.processActionResult(session, res);
+            if (res.ok) await this.processActionResult(session, res, { refreshHandUserIds: [userId] });
           });
           return true;
         }
 
         case 'favor_give': {
-          const handIdx = Number(value);
+          this.clearAfkTimer(session);
+          const chosenMeta = VIT_CARD_CATALOG[value as VitCardId];
           await interaction.update({
-            content: 'Bạn đã nộp 1 lá bài xong!',
+            content: chosenMeta
+              ? `Bạn đã chọn nộp lá **${chosenMeta.name}**!`
+              : 'Bạn đã nộp 1 lá bài xong!',
             components: [],
           });
           void this.enqueueAction(session, async () => {
+            const pending = state.pendingFavor;
+            if (!pending) return;
+            const victim = state.players[pending.fromSeat];
+            let handIdx = victim ? victim.hand.indexOf(value as VitCardId) : -1;
+            if (handIdx === -1) {
+              const parsedIdx = Number(value);
+              handIdx = Number.isFinite(parsedIdx) ? parsedIdx : 0;
+            }
             const res = submitFavorCard(state, userId, handIdx);
-            if (res.ok) await this.processActionResult(session, res);
+            if (res.ok) await this.processActionResult(session, res, { refreshHandUserIds: [userId] });
           });
           return true;
         }
 
         case 'alter_order': {
+          this.clearAfkTimer(session);
           const order = value.split(',').map((s) => Number(s));
           await interaction.update({
             content: 'Đã lưu thứ tự mới cho 3 lá trên đỉnh xấp rút!',
@@ -996,7 +1261,7 @@ export class VitNoSessionManager {
           });
           void this.enqueueAction(session, async () => {
             const res = submitAlterOrder(state, userId, order);
-            if (res.ok) await this.processActionResult(session, res);
+            if (res.ok) await this.processActionResult(session, res, { refreshHandUserIds: [userId] });
           });
           return true;
         }
@@ -1157,11 +1422,13 @@ export class VitNoSessionManager {
 
   /**
    * Central post-action orchestrator: syncs board GIF/PNG, plays public-only SFX/TTS,
-   * manages 5s Nín! timer, AFK safety timers, optional punishment mute, leaderboard settlement, and Bot Vịt turns!
+   * awaits full GIF+TTS playback, manages 10s Nín! timer, auto-delivers Soi 3 Lá / private steal/tax notices
+   * & refreshed Private Hands directly below the board, manages 90s AFK safety timer, and runs Bot Vịt turns!
    */
   private async processActionResult(
     session: VitSession,
-    res: VitActionResult
+    res: VitActionResult,
+    opts?: { refreshHandUserIds?: string[]; refreshAllHumanHands?: boolean }
   ): Promise<void> {
     const { state } = session;
     const audioMode = this.getAudioMode(state.guildId);
@@ -1227,20 +1494,22 @@ export class VitNoSessionManager {
     }
 
     // 6) CRITICAL PACING: Always wait until BOTH the full GIF animation AND full SFX + TTS finish
-    //    before unlocking buttons, resolving solo Nín!, or letting Bot Vịt act!
+    //    before unlocking buttons, starting the 10s Nín! countdown, or letting Bot Vịt act!
     await this.waitForGifAndVoice(state, media, firedAudio);
     if (!this.byMatchId.has(state.matchId) || state.phase !== 'playing') return;
 
-    // 7) Schedule Nín! window AFTER the play_card GIF + SFX finish cleanly!
+    // 7) Schedule 10s Nín! window AFTER the play_card GIF + SFX finish cleanly!
+    //    (If someone ALREADY pressed Nín! during the animation, skip the timer so the queued Nín! runs next!)
     if (res.scheduleNinTimer && state.ninWindow) {
+      if (session.queuedNinRequests > 0) {
+        return;
+      }
       if (session.ninTimer) clearTimeout(session.ninTimer);
+      state.ninWindow.expiresAt = Date.now() + NIN_WINDOW_MS;
       const otherAliveHumans = state.players.filter(
         (p) => p.alive && !p.isBot && p.seat !== state.ninWindow!.actorSeat
       );
-      const waitMs =
-        otherAliveHumans.length === 0
-          ? 350
-          : Math.max(1500, state.ninWindow.expiresAt - Date.now());
+      const waitMs = otherAliveHumans.length === 0 ? 350 : NIN_WINDOW_MS;
       session.ninTimer = setTimeout(() => {
         session.ninTimer = undefined;
         void this.enqueueAction(session, async () => {
@@ -1272,7 +1541,63 @@ export class VitNoSessionManager {
       await this.syncBoardMessage(session, { forceStatic: true, lockControls: false });
     }
 
-    // 9) If a pending interactive prompt belongs to a Bot Vịt, resolve it cleanly right after GIF+TTS!
+    // 9) Auto-deliver ALL private ephemeral notifications & refreshed hands RIGHT BELOW the fresh board!
+    const allIntels: VitPrivateIntel[] = [];
+    const seenIntel = new Set<string>();
+    const pushIntel = (intel?: VitPrivateIntel) => {
+      if (!intel) return;
+      const key = `${intel.recipientId}:${intel.kind}`;
+      if (seenIntel.has(key)) return;
+      seenIntel.add(key);
+      allIntels.push(intel);
+    };
+    for (const item of res.privateIntels ?? []) pushIntel(item);
+    pushIntel(res.privateIntel);
+
+    const integratedNoticeByUser = new Map<string, string>();
+    const handRefreshUsers = new Set<string>(opts?.refreshHandUserIds ?? []);
+    if (opts?.refreshAllHumanHands) {
+      for (const p of state.players) {
+        if (p.alive && !p.isBot) handRefreshUsers.add(p.id);
+      }
+    }
+    if (waitingForHumanTurn && active) {
+      handRefreshUsers.add(active.id);
+    }
+
+    for (const intel of allIntels) {
+      if (intel.kind === 'peek_3') {
+        // Auto-send crisp 3-card pixel preview image directly to the player (NO button click needed!)
+        await this.deliverPrivateIntelAuto(session, intel);
+      } else if (
+        intel.kind === 'draw_card' ||
+        intel.kind === 'stolen_card' ||
+        intel.kind === 'lost_card' ||
+        intel.kind === 'tax_collected' ||
+        intel.kind === 'tax_paid'
+      ) {
+        // Integrate draw/steal/tax alerts directly into the player's auto-refreshed Private Hand!
+        const prevNotice = integratedNoticeByUser.get(intel.recipientId);
+        const line = `**[${intel.title}]** ${intel.summary}`;
+        integratedNoticeByUser.set(
+          intel.recipientId,
+          prevNotice ? `${prevNotice}\n> ${line}` : line
+        );
+        handRefreshUsers.add(intel.recipientId);
+      }
+    }
+
+    // Refresh private hand(s) right underneath the fresh board message!
+    for (const uid of handRefreshUsers) {
+      await this.refreshPrivateHandBelowBoard(session, uid, integratedNoticeByUser.get(uid));
+    }
+
+    // Auto-push interactive prompts (Giấu Vịt / Nộp 1 Lá Xin Đểu / Xếp 3 Lá) at the very bottom so they're immediately clickable!
+    if (waitingForHumanPrompt) {
+      await this.deliverPendingPromptAuto(session);
+    }
+
+    // 10) If a pending interactive prompt belongs to a Bot Vịt, resolve it cleanly right after GIF+TTS!
     if (state.pendingDefuse && state.players[state.pendingDefuse.seat]?.isBot) {
       const bot = state.players[state.pendingDefuse.seat];
       await sleep(350);
@@ -1290,9 +1615,8 @@ export class VitNoSessionManager {
     if (state.pendingFavor && state.players[state.pendingFavor.fromSeat]?.isBot) {
       const bot = state.players[state.pendingFavor.fromSeat];
       await sleep(350);
-      // Give away a non-defuse card if possible
-      const nonDefuseIdx = bot.hand.findIndex((c) => c !== 'dap_ngoi' && c !== 'vit_no' && c !== 'vit_den');
-      const r = submitFavorCard(state, bot.id, nonDefuseIdx >= 0 ? nonDefuseIdx : 0);
+      const giveIdx = pickLeastValuableCardIndex(bot.hand);
+      const r = submitFavorCard(state, bot.id, giveIdx);
       if (r.ok) await this.processActionResult(session, r);
       return;
     }
@@ -1305,28 +1629,19 @@ export class VitNoSessionManager {
       return;
     }
 
-    // 10) Schedule AFK safety timer for human interactive prompts so nobody can stall the table
-    if (session.afkTimer) {
-      clearTimeout(session.afkTimer);
-      session.afkTimer = undefined;
-    }
+    // 11) Schedule 90s AFK safety timer for human interactive prompts so nobody can stall the table
+    this.clearAfkTimer(session);
     if (
       state.pendingDefuse ||
       state.pendingFavor ||
       state.pendingAlter ||
       state.pendingLastChance
     ) {
-      session.afkTimer = setTimeout(() => {
-        session.afkTimer = undefined;
-        void this.enqueueAction(session, async () => {
-          await this.onPromptAfkTimeout(session);
-        });
-      }, AFK_PROMPT_MS);
-      session.afkTimer.unref();
+      this.refreshAfkTimer(session);
       return;
     }
 
-    // 10) Schedule Bot Vịt turn after a brief natural breath (GIF + TTS already 100% done!)
+    // 12) Schedule Bot Vịt turn after a brief natural breath (GIF + TTS already 100% done!)
     this.scheduleBotTurnIfNeeded(session, 450);
   }
 
@@ -1334,24 +1649,13 @@ export class VitNoSessionManager {
     const { state } = session;
     if (!this.byMatchId.has(state.matchId) || !state.ninWindow) return;
 
+    const actorId = state.players[state.ninWindow.actorSeat]?.id;
     const resolved = resolveNinWindow(state);
     if (!resolved.ok) return;
 
-    // ALWAYS keep private intel inside the chat channel as Ephemeral (NEVER send DMs via user.send!)
-    if (resolved.privateIntel) {
-      const recipient = state.players.find((p) => p.id === resolved.privateIntel?.recipientId);
-      if (recipient && !recipient.isBot) {
-        session.latestIntelByUser.set(recipient.id, resolved.privateIntel);
-        if (resolved.privateIntel.kind === 'peek_3') {
-          state.feed.push(
-            `${recipient.name} đã soi 3 lá đỉnh! Bấm nút "Xem Kết Quả Soi Bài" hoặc "Xem / Đánh Bài" ngay tại đây để xem riêng.`
-          );
-          if (state.feed.length > 8) state.feed.shift();
-        }
-      }
-    }
-
-    await this.processActionResult(session, resolved);
+    await this.processActionResult(session, resolved, {
+      refreshHandUserIds: actorId ? [actorId] : undefined,
+    });
   }
 
   private async onPromptAfkTimeout(session: VitSession): Promise<void> {
@@ -1360,27 +1664,32 @@ export class VitNoSessionManager {
 
     if (state.pendingDefuse) {
       const p = state.players[state.pendingDefuse.seat];
+      state.feed.push(`Quá 90 giây chưa giấu Vịt — hệ thống tự nhét ngẫu nhiên giúp ${p.name}.`);
       const res = reinsertPendingBomb(state, p.id, 'random');
-      if (res.ok) await this.processActionResult(session, res);
+      if (res.ok) await this.processActionResult(session, res, { refreshHandUserIds: [p.id] });
       return;
     }
     if (state.pendingLastChance) {
       const p = state.players[state.pendingLastChance.seat];
+      state.feed.push(`Quá 90 giây chưa bấm Cứu Nguy — hệ thống tự quay giúp ${p.name}.`);
       const res = pullLastChanceTrigger(state, p.id);
       if (res.ok) await this.processActionResult(session, res);
       return;
     }
     if (state.pendingFavor) {
       const p = state.players[state.pendingFavor.fromSeat];
-      const res = submitFavorCard(state, p.id, 0);
-      if (res.ok) await this.processActionResult(session, res);
+      state.feed.push(`Quá 90 giây chưa chọn lá Xin Đểu — hệ thống tự nộp giúp ${p.name} 1 lá thường.`);
+      const safeIdx = pickLeastValuableCardIndex(p.hand);
+      const res = submitFavorCard(state, p.id, safeIdx);
+      if (res.ok) await this.processActionResult(session, res, { refreshHandUserIds: [p.id] });
       return;
     }
     if (state.pendingAlter) {
       const p = state.players[state.pendingAlter.seat];
+      state.feed.push(`Quá 90 giây chưa Xếp 3 Lá — hệ thống giữ nguyên thứ tự đỉnh giúp ${p.name}.`);
       const order = state.pendingAlter.topCards.map((_, i) => i);
       const res = submitAlterOrder(state, p.id, order);
-      if (res.ok) await this.processActionResult(session, res);
+      if (res.ok) await this.processActionResult(session, res, { refreshHandUserIds: [p.id] });
     }
   }
 

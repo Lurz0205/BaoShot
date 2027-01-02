@@ -322,9 +322,9 @@ function buildBaseTableFrame(
     }
     const activeP = state.players[state.currentTurn];
     if (state.ninWindow) {
-      surface.fillRect(102, centerY + 21, 116, 15, [44, 12, 62, 244]);
-      surface.strokeRect(102, centerY + 21, 116, 15, COL_PURPLE, 1);
-      surface.text('CHẶN BÀI? (5 GIÂY)', 160, centerY + 25, COL_GOLD, { align: 'center' });
+      surface.fillRect(98, centerY + 21, 124, 15, [44, 12, 62, 244]);
+      surface.strokeRect(98, centerY + 21, 124, 15, COL_PURPLE, 1);
+      surface.text('CHẶN BÀI? (10 GIÂY)', 160, centerY + 25, COL_GOLD, { align: 'center' });
     } else if (state.pendingLastChance) {
       surface.fillRect(102, centerY + 21, 116, 15, [62, 12, 18, 244]);
       surface.strokeRect(102, centerY + 21, 116, 15, COL_RED, 1);
@@ -489,7 +489,28 @@ function renderPlayCardGif(
         cx = Math.round(160 + (discCx - 160) * t);
         y = cy;
       }
-      s.blit(cardSpr, cx - Math.floor(CARD_W / 2), y - Math.floor(CARD_H / 2));
+      const drawX = cx - Math.floor(CARD_W / 2);
+      const drawY = y - Math.floor(CARD_H / 2);
+      const qty = state.lastVisual.cardQty ?? 1;
+      if (qty > 1) {
+        // Subtle stacked card offset behind primary card for combos (x2/x3/x5)
+        s.fillRect(drawX + 3, drawY + 3, CARD_W, CARD_H, [18, 22, 30, 230]);
+        s.strokeRect(drawX + 3, drawY + 3, CARD_W, CARD_H, COL_GOLD, 1);
+      }
+      s.blit(cardSpr, drawX, drawY);
+      if (qty > 1) {
+        const badgeText = `X${qty}`;
+        const bw = 20;
+        const bh = 12;
+        const bx = drawX + CARD_W - bw + 2;
+        const by = drawY - 3;
+        s.fillRect(bx, by, bw, bh, [16, 10, 24, 248]);
+        s.strokeRect(bx, by, bw, bh, COL_GOLD, 1);
+        s.text(badgeText, bx + Math.floor(bw / 2), by + 3, COL_GOLD, {
+          align: 'center',
+          shadow: false,
+        });
+      }
     }
 
     s.applyCrtScanlines(20);
@@ -938,9 +959,35 @@ function getCategoryBadge(cat: VitCardCategory): { label: string; color: RGBA } 
   }
 }
 
+const HAND_CATEGORY_SORT_ORDER: Record<VitCardCategory, number> = {
+  bomb: 0,
+  nuke: 0,
+  defense: 1,
+  counter: 2,
+  attack: 3,
+  control: 4,
+  intel: 5,
+  combo: 6,
+};
+
+function drawQtyBadge(surface: PixelSurface, cardX: number, cardY: number, qty: number): void {
+  if (qty <= 1) return;
+  const label = `X${qty}`;
+  const bw = qty >= 10 ? 25 : 20;
+  const bh = 12;
+  const bx = cardX + CARD_W - bw + 2;
+  const by = cardY - 2;
+  surface.fillRect(bx, by, bw, bh, [14, 12, 22, 248]);
+  surface.strokeRect(bx, by, bw, bh, COL_GOLD, 1);
+  surface.text(label, bx + Math.floor(bw / 2), by + 3, COL_GOLD, {
+    align: 'center',
+    shadow: false,
+  });
+}
+
 /**
  * Renders the player's private ephemeral hand as a COMPACT max-4-per-row crisp 2x pixel grid
- * (each card 116x136px!) so Discord NEVER squeezes or blurs text — with clear [THƯỜNG] vs [CHỨC NĂNG] labels!
+ * with duplicate cards grouped into a single stacked sprite + crisp `X2`/`X3` quantity badge!
  */
 export function renderVitHandStripPng(
   hand: VitCardId[],
@@ -948,9 +995,29 @@ export function renderVitHandStripPng(
   playerName: string
 ): RenderedVitMedia {
   const vitSprites = loadVitNoSprites();
+
+  // Group duplicate cards cleanly when NOT blinded (blinded must preserve slot indices #1..#N)
+  const grouped: Array<{ cardId: VitCardId; qty: number }> = [];
+  if (!blinded) {
+    const map = new Map<VitCardId, number>();
+    for (const cid of hand) {
+      map.set(cid, (map.get(cid) ?? 0) + 1);
+    }
+    const entries = Array.from(map.entries()).sort((a, b) => {
+      const catA = HAND_CATEGORY_SORT_ORDER[VIT_CARD_CATALOG[a[0]].category];
+      const catB = HAND_CATEGORY_SORT_ORDER[VIT_CARD_CATALOG[b[0]].category];
+      if (catA !== catB) return catA - catB;
+      return VIT_CARD_CATALOG[a[0]].name.localeCompare(VIT_CARD_CATALOG[b[0]].name, 'vi');
+    });
+    for (const [cardId, qty] of entries) {
+      grouped.push({ cardId, qty });
+    }
+  }
+
+  const slotCount = blinded ? hand.length : grouped.length;
   const maxCols = 4;
-  const cols = Math.min(maxCols, Math.max(1, hand.length));
-  const rows = Math.max(1, Math.ceil(hand.length / maxCols));
+  const cols = Math.min(maxCols, Math.max(1, slotCount));
+  const rows = Math.max(1, Math.ceil(slotCount / maxCols));
   const cellW = 70;
   const cellH = 88;
   const padX = 10;
@@ -963,37 +1030,52 @@ export function renderVitHandStripPng(
   s.fillRect(1, 1, natW - 2, 20, [18, 22, 34, 255]);
   const title = blinded
     ? `BÀI BỊ MÙ! (${hand.length} LÁ) — RÚT AN TOÀN ĐỂ HẾT`
-    : `BÀI CỦA ${playerName.toUpperCase()} (${hand.length} LÁ)`;
+    : `BÀI CỦA ${playerName.toUpperCase()} (${hand.length} LÁ · ${grouped.length} LOẠI)`;
   s.text(truncatePixelText(title, natW - 12, 1), natW / 2, 7, blinded ? COL_PURPLE : COL_GOLD, {
     align: 'center',
   });
 
-  if (hand.length === 0) {
+  if (slotCount === 0) {
     s.text('KHÔNG CÒN LÁ BÀI NÀO!', natW / 2, headerH + 34, COL_MUTED, { align: 'center' });
-  } else {
-    hand.forEach((cardId, idx) => {
+  } else if (blinded) {
+    hand.forEach((_, idx) => {
       const col = idx % maxCols;
       const row = Math.floor(idx / maxCols);
       const cellX = padX + col * cellW;
       const cardX = cellX + Math.floor((cellW - CARD_W) / 2);
       const cardY = headerH + row * cellH + 11;
 
-      if (blinded) {
-        s.text(`#${idx + 1} MÙ`, cardX + CARD_W / 2, cardY - 9, COL_PURPLE, {
-          align: 'center',
-          shadow: false,
-        });
-        if (vitSprites.card_blind) s.blit(vitSprites.card_blind, cardX, cardY);
-      } else {
-        const meta = VIT_CARD_CATALOG[cardId];
-        const badge = getCategoryBadge(meta.category);
-        s.text(`#${idx + 1} ${badge.label}`, cardX + CARD_W / 2, cardY - 9, badge.color, {
-          align: 'center',
-          shadow: false,
-        });
-        const spr = vitSprites[meta.spriteKey];
-        if (spr) s.blit(spr, cardX, cardY);
+      s.text(`#${idx + 1} MÙ`, cardX + CARD_W / 2, cardY - 9, COL_PURPLE, {
+        align: 'center',
+        shadow: false,
+      });
+      if (vitSprites.card_blind) s.blit(vitSprites.card_blind, cardX, cardY);
+    });
+  } else {
+    grouped.forEach(({ cardId, qty }, idx) => {
+      const col = idx % maxCols;
+      const row = Math.floor(idx / maxCols);
+      const cellX = padX + col * cellW;
+      const cardX = cellX + Math.floor((cellW - CARD_W) / 2);
+      const cardY = headerH + row * cellH + 11;
+
+      const meta = VIT_CARD_CATALOG[cardId];
+      const badge = getCategoryBadge(meta.category);
+      const headerLabel = qty > 1 ? `${badge.label} X${qty}` : badge.label;
+      s.text(headerLabel, cardX + CARD_W / 2, cardY - 9, badge.color, {
+        align: 'center',
+        shadow: false,
+      });
+
+      if (qty > 1) {
+        // Subtle stacked card edge behind duplicate group
+        s.fillRect(cardX + 3, cardY + 3, CARD_W, CARD_H, [18, 24, 34, 235]);
+        s.strokeRect(cardX + 3, cardY + 3, CARD_W, CARD_H, [96, 110, 128, 255], 1);
       }
+
+      const spr = vitSprites[meta.spriteKey];
+      if (spr) s.blit(spr, cardX, cardY);
+      drawQtyBadge(s, cardX, cardY, qty);
     });
   }
 

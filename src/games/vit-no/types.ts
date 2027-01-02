@@ -390,6 +390,7 @@ export interface VitLastVisual {
   actorSeat: number;
   targetSeat?: number;
   cardId?: VitCardId;
+  cardQty?: number;
   ninCount?: number;
   subtitle?: string;
   seq: number;
@@ -397,7 +398,17 @@ export interface VitLastVisual {
 
 export interface VitPrivateIntel {
   recipientId: string;
-  kind: 'peek_3' | 'alter_3' | 'defuse_place' | 'vit_den_place' | 'favor_give' | 'stolen_card';
+  kind:
+    | 'peek_3'
+    | 'alter_3'
+    | 'defuse_place'
+    | 'vit_den_place'
+    | 'favor_give'
+    | 'stolen_card'
+    | 'lost_card'
+    | 'draw_card'
+    | 'tax_collected'
+    | 'tax_paid';
   title: string;
   summary: string;
   cards?: VitCardId[];
@@ -469,6 +480,8 @@ export interface VitActionResult {
   error?: string;
   state: VitNoState;
   privateIntel?: VitPrivateIntel;
+  /** Additional private ephemeral notifications (e.g. victim of steal/tax, drawer card reveal) */
+  privateIntels?: VitPrivateIntel[];
   /** Public-only narration text (NEVER reveals private hands/peek/insert positions!) */
   publicVoiceText?: string;
   /** Optional SFX kind from shared voice bank */

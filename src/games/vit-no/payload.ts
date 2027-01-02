@@ -236,7 +236,7 @@ function buildVitBoardComponents(
           .setLabel(
             isBlocking
               ? `Nín Chồng! (Đánh tiếp · Lần ${state.ninWindow.ninCount + 1})`
-              : `Chặn bằng lá NÍN! (Hủy lá này)`
+              : `Chặn bằng lá NÍN! (10s · Bấm trước vẫn tính)`
           )
           .setStyle(ButtonStyle.Danger),
         new ButtonBuilder()
@@ -381,7 +381,8 @@ function buildVitBoardComponents(
  */
 export function buildVitPrivateHandPayload(
   state: VitNoState,
-  seat: number
+  seat: number,
+  opts?: { privateNotice?: string }
 ): {
   content: string;
   embeds: EmbedBuilder[];
@@ -420,9 +421,12 @@ export function buildVitPrivateHandPayload(
     }
     return {
       content: [
+        opts?.privateNotice ? `> ${opts.privateNotice}` : null,
         `### BÀI CỦA BẠN — ĐANG BỊ MÙ TẠM THỜI!`,
         `Bạn đang giữ **${player.hand.length} lá** nhưng bị bịt mắt nên không thấy tên bài. Hãy **Rút Bài** an toàn để hết mù hoặc đánh mù 1 lá bên dưới.`,
-      ].join('\n'),
+      ]
+        .filter(Boolean)
+        .join('\n'),
       embeds: [],
       files: [file],
       components,
@@ -430,18 +434,18 @@ export function buildVitPrivateHandPayload(
     };
   }
 
-  // Count unique cards for crisp summary + playable menu
+  // Count & sort unique cards for crisp grouped summary + playable menu
   const counts = new Map<VitCardId, number>();
   for (const c of player.hand) counts.set(c, (counts.get(c) ?? 0) + 1);
 
-  const playableIds = Array.from(counts.keys()).filter(
-    (id) => VIT_CARD_CATALOG[id].playableDirectly
-  );
+  const playableIds = Array.from(counts.keys())
+    .filter((id) => VIT_CARD_CATALOG[id].playableDirectly)
+    .sort((a, b) => VIT_CARD_CATALOG[a].name.localeCompare(VIT_CARD_CATALOG[b].name, 'vi'));
 
   if (isMyTurn && playableIds.length > 0) {
     const playMenu = new StringSelectMenuBuilder()
       .setCustomId(buildVitId('play_card', state.matchId))
-      .setPlaceholder('Chọn Bài Chức Năng để đánh...')
+      .setPlaceholder('Chọn Bài Chức Năng để đánh ngay...')
       .addOptions(
         playableIds.slice(0, 25).map((id) => {
           const meta = VIT_CARD_CATALOG[id];
@@ -455,10 +459,39 @@ export function buildVitPrivateHandPayload(
     components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(playMenu));
   }
 
-  // Crisp 2-line separation: Action/Defense vs Normal cards (ZERO combo wall of text!)
+  // Quick Combo shortcut button inside private hand when it's your turn and you hold a playable combo
+  if (isMyTurn) {
+    const hasPair = Array.from(counts.entries()).some(
+      ([cid, q]) => cid !== 'vit_no' && cid !== 'vit_den' && q >= 2
+    );
+    const aliveOppsWithCards = getAlivePlayers(state).some(
+      (p) => p.seat !== seat && p.hand.length > 0
+    );
+    const distinctNonBomb = Array.from(counts.keys()).filter(
+      (c) => c !== 'vit_no' && c !== 'vit_den'
+    ).length;
+    const hasFive =
+      distinctNonBomb >= 5 &&
+      state.discardPile.some((c) => c !== 'vit_no' && c !== 'vit_den');
+    if ((hasPair && aliveOppsWithCards) || hasFive) {
+      components.push(
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(buildVitId('combo', state.matchId))
+            .setLabel('Ghép Combo Ngay')
+            .setStyle(ButtonStyle.Secondary)
+        )
+      );
+    }
+  }
+
+  // Crisp 2-line separation: Action/Defense vs Normal cards (grouped with ×N, ZERO wall of text!)
   const actionList: string[] = [];
   const normalList: string[] = [];
-  for (const [id, qty] of counts.entries()) {
+  const sortedEntries = Array.from(counts.entries()).sort((a, b) =>
+    VIT_CARD_CATALOG[a[0]].name.localeCompare(VIT_CARD_CATALOG[b[0]].name, 'vi')
+  );
+  for (const [id, qty] of sortedEntries) {
     const meta = VIT_CARD_CATALOG[id];
     const entry = `**${meta.name}**${qty > 1 ? ` ×${qty}` : ''}`;
     if (meta.category === 'combo') {
@@ -477,9 +510,13 @@ export function buildVitPrivateHandPayload(
       `Đang bị **Đóng Thuế** bởi **${state.players[player.taxedBySeat]?.name ?? '?'}**.`
     );
   }
+  if (isMyTurn) {
+    statusNotes.push('Đang là lượt của bạn — chọn lá ở hộp trên để đánh thẳng hoặc bấm Rút Bài trên bàn.');
+  }
 
   return {
     content: [
+      opts?.privateNotice ? `> ${opts.privateNotice}` : null,
       `### BÀI CỦA ${player.name.toUpperCase()} (${player.hand.length} lá)`,
       actionList.length > 0 ? `**Chức Năng:** ${actionList.join(' · ')}` : null,
       normalList.length > 0 ? `**Bài Thường:** ${normalList.join(' · ')}` : null,
@@ -578,7 +615,7 @@ export function buildVitDefusePlacePayload(state: VitNoState): {
 }
 
 /**
- * Ephemeral card picker for `Xin Đểu` victim.
+ * Ephemeral card picker for `Xin Đểu` victim (grouped by card type with ×N count — no duplicate clutter!).
  */
 export function buildVitFavorPickerPayload(state: VitNoState, fromSeat: number): {
   content: string;
@@ -586,19 +623,31 @@ export function buildVitFavorPickerPayload(state: VitNoState, fromSeat: number):
 } {
   const victim = state.players[fromSeat];
   const receiver = state.players[state.pendingFavor?.toSeat ?? 0];
+  const counts = new Map<VitCardId, number>();
+  for (const cid of victim.hand) {
+    counts.set(cid, (counts.get(cid) ?? 0) + 1);
+  }
+  const grouped = Array.from(counts.entries()).sort((a, b) => {
+    const aNorm = VIT_CARD_CATALOG[a[0]].category === 'combo' ? 0 : 1;
+    const bNorm = VIT_CARD_CATALOG[b[0]].category === 'combo' ? 0 : 1;
+    if (aNorm !== bNorm) return aNorm - bNorm; // Put Normal cards at the top for easy giving!
+    return VIT_CARD_CATALOG[a[0]].name.localeCompare(VIT_CARD_CATALOG[b[0]].name, 'vi');
+  });
+
   const menu = new StringSelectMenuBuilder()
     .setCustomId(buildVitId('favor_give', state.matchId))
     .setPlaceholder(`Chọn 1 lá trên tay để nộp cho ${receiver?.name ?? 'đối thủ'}...`)
     .addOptions(
-      victim.hand.slice(0, 25).map((cid, idx) =>
-        new StringSelectMenuOptionBuilder()
-          .setLabel(`#${idx + 1}: ${VIT_CARD_CATALOG[cid].name}`)
-          .setValue(String(idx))
-          .setDescription(VIT_CARD_CATALOG[cid].description.slice(0, 98))
-      )
+      grouped.slice(0, 25).map(([cid, qty]) => {
+        const meta = VIT_CARD_CATALOG[cid];
+        return new StringSelectMenuOptionBuilder()
+          .setLabel(`${meta.name}${qty > 1 ? ` (×${qty})` : ''}`)
+          .setValue(cid)
+          .setDescription(meta.description.slice(0, 98));
+      })
     );
   return {
-    content: `**${receiver?.name}** vừa tung **Xin Đểu** vào bạn! Hãy chọn 1 lá bài để nộp:`,
+    content: `**${receiver?.name}** vừa tung **Xin Đểu** vào bạn! Hãy chọn 1 lá bài để nộp (có 90 giây để chọn):`,
     components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)],
   };
 }

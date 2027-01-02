@@ -10,7 +10,7 @@ import {
   type VitPendingAction,
 } from './types';
 
-export const NIN_WINDOW_MS = 5_000;
+export const NIN_WINDOW_MS = 10_000;
 export const VIT_PENALTIES: ReadonlyArray<{ title: string; detail: string }> = [
   {
     title: 'Quạc 3 Tiếng Kênh Thoại',
@@ -397,7 +397,7 @@ export function startVitNoMatch(
 }
 
 function hasAnyPendingPrompt(state: VitNoState): string | null {
-  if (state.ninWindow) return 'Đang trong 5 giây chờ Nín!. Hãy đợi hoặc bấm Nín! để chặn.';
+  if (state.ninWindow) return 'Đang trong 10 giây chờ Nín!. Hãy đợi hoặc bấm Nín! để chặn.';
   if (state.pendingDefuse) {
     const p = state.players[state.pendingDefuse.seat];
     return `Đang chờ ${p?.name ?? 'người chơi'} giấu lại lá Vịt vào xấp bài.`;
@@ -775,17 +775,49 @@ export function drawCardFromDeck(
   // Case C: Safe card! Clear Mù Tạm Thời and check Đóng Thuế!
   player.blinded = false;
   let taxMsg = '';
+  const drawnName = VIT_CARD_CATALOG[drawn].name;
+  const intels: NonNullable<VitActionResult['privateIntels']> = [];
   if (player.taxedBySeat !== undefined) {
     const collector = state.players[player.taxedBySeat];
     player.taxedBySeat = undefined;
     if (collector && collector.alive) {
       collector.hand.push(drawn);
       taxMsg = ` Vì đang dính Đóng Thuế nên lá vừa rút bị nộp thẳng cho ${collector.name}!`;
+      intels.push(
+        {
+          recipientId: player.id,
+          kind: 'tax_paid',
+          title: 'Bị thu Đóng Thuế!',
+          summary: `Bạn vừa rút lá **${drawnName}** nhưng vì dính **Đóng Thuế** nên bị nộp thẳng cho **${collector.name}**!`,
+          cards: [drawn],
+        },
+        {
+          recipientId: collector.id,
+          kind: 'tax_collected',
+          title: 'Thu Đóng Thuế thành công!',
+          summary: `Bạn vừa thu được lá **${drawnName}** từ lượt rút của **${player.name}**!`,
+          cards: [drawn],
+        }
+      );
     } else {
       player.hand.push(drawn);
+      intels.push({
+        recipientId: player.id,
+        kind: 'draw_card',
+        title: 'Rút bài an toàn',
+        summary: `Bạn vừa rút được lá **${drawnName}**!`,
+        cards: [drawn],
+      });
     }
   } else {
     player.hand.push(drawn);
+    intels.push({
+      recipientId: player.id,
+      kind: 'draw_card',
+      title: 'Rút bài an toàn',
+      summary: `Bạn vừa rút được lá **${drawnName}**!`,
+      cards: [drawn],
+    });
   }
 
   advanceTurnAfterDrawOrSkip(state, false);
@@ -806,6 +838,7 @@ export function drawCardFromDeck(
   return {
     ok: true,
     state,
+    privateIntels: intels,
     publicVoiceText: `${player.name} rút bài an toàn, tới lượt ${nextPlayer.name}.`,
     sfx: 'draw_safe',
   };
@@ -1088,7 +1121,8 @@ export function playCombo(
       state,
       { kind: 'combo_pair', cardId: combo.cardId, actorSeat: seat, targetSeat: combo.targetSeat },
       label,
-      combo.cardId
+      combo.cardId,
+      2
     );
   }
 
@@ -1117,7 +1151,8 @@ export function playCombo(
         requestedCard: combo.requestedCard,
       },
       label,
-      combo.cardId
+      combo.cardId,
+      3
     );
   }
 
@@ -1149,7 +1184,8 @@ export function playCombo(
       wantedDiscardCard: combo.wantedDiscardCard,
     },
     label,
-    combo.wantedDiscardCard
+    combo.wantedDiscardCard,
+    5
   );
 }
 
@@ -1157,7 +1193,8 @@ function openNinWindow(
   state: VitNoState,
   action: VitPendingAction,
   label: string,
-  visualCard: VitCardId
+  visualCard: VitCardId,
+  cardQty = 1
 ): VitActionResult {
   const now = Date.now();
   const win: NinWindowState = {
@@ -1171,12 +1208,13 @@ function openNinWindow(
   state.ninWindow = win;
   state.feed = pushFeed(
     state.feed,
-    `${label}! Ai có lá NÍN! bấm nút bên dưới trong 5 giây để HỦY lá vừa đánh.`
+    `${label}! Ai có lá NÍN! bấm nút bên dưới (có 10 giây sau khi xong hoạt ảnh) để HỦY lá vừa đánh.`
   );
   state.lastVisual = {
     kind: 'play_card',
     actorSeat: action.actorSeat,
     cardId: visualCard,
+    cardQty: cardQty > 1 ? cardQty : undefined,
     subtitle: `${label.toUpperCase()}`,
     seq: state.lastVisual.seq + 1,
   };
@@ -1191,12 +1229,12 @@ function openNinWindow(
 }
 
 /**
- * Any alive player holding a `Nín!` card can smash the Nín! button during the 5-second counter window!
+ * Any alive player holding a `Nín!` card can smash the Nín! button during the 10-second counter window!
  * Odd ninCount = CANCELLED; Even ninCount = SUPER-NÍN (ACTION PROCEEDS)!
  */
 export function playNinCounter(state: VitNoState, userId: string): VitActionResult {
   if (state.phase !== 'playing' || !state.ninWindow) {
-    return { ok: false, error: 'Hiện không có lá bài nào đang trong cửa sổ 5 giây Nín!.', state };
+    return { ok: false, error: 'Hiện không có lá bài nào đang trong cửa sổ chờ Nín!.', state };
   }
   const seat = getPlayerSeatByUserId(state, userId);
   if (seat === null || !state.players[seat].alive) {
@@ -1220,7 +1258,7 @@ export function playNinCounter(state: VitNoState, userId: string): VitActionResu
   const tag = isBlocking ? 'CHẶN ĐỨNG!' : 'CHẶN CHỒNG (TIẾP TỤC)!';
   state.feed = pushFeed(
     state.feed,
-    `${player.name} thả NÍN! (Lần ${state.ninWindow.ninCount} — ${tag}) Gia hạn thêm 5 giây!`
+    `${player.name} thả NÍN! (Lần ${state.ninWindow.ninCount} — ${tag}) Gia hạn thêm 10 giây!`
   );
   state.lastVisual = {
     kind: 'nin_flash',
@@ -1321,16 +1359,25 @@ export function resolveNinWindow(
       seq: state.lastVisual.seq + 1,
     };
     state.updatedAt = Date.now();
+    const thiefIntel = {
+      recipientId: actor.id,
+      kind: 'stolen_card' as const,
+      title: 'Cướp thành công (Combo Đôi)',
+      summary: `Bạn vừa cướp mù được lá **${VIT_CARD_CATALOG[stolen].name}** từ tay **${target.name}**!`,
+      cards: [stolen],
+    };
+    const victimIntel = {
+      recipientId: target.id,
+      kind: 'lost_card' as const,
+      title: 'Bị cướp bài (Combo Đôi)!',
+      summary: `**${actor.name}** vừa tung Combo Đôi cướp mất lá **${VIT_CARD_CATALOG[stolen].name}** trên tay bạn!`,
+      cards: [stolen],
+    };
     return {
       ok: true,
       state,
-      privateIntel: {
-        recipientId: actor.id,
-        kind: 'stolen_card',
-        title: 'Kết quả Combo Đôi',
-        summary: `Bạn vừa cướp được lá **${VIT_CARD_CATALOG[stolen].name}** từ tay ${target.name}!`,
-        cards: [stolen],
-      },
+      privateIntel: thiefIntel,
+      privateIntels: [thiefIntel, victimIntel],
       publicVoiceText: `${actor.name} cướp thành công một lá từ ${target.name}.`,
       sfx: 'play_card',
     };
@@ -1387,6 +1434,22 @@ export function resolveNinWindow(
     return {
       ok: true,
       state,
+      privateIntels: [
+        {
+          recipientId: actor.id,
+          kind: 'stolen_card',
+          title: 'Gọi trúng Combo Ba!',
+          summary: `Bạn vừa lấy được lá **${reqMeta.name}** từ tay **${target.name}**!`,
+          cards: [act.requestedCard],
+        },
+        {
+          recipientId: target.id,
+          kind: 'lost_card',
+          title: 'Bị lấy bài (Combo Ba)!',
+          summary: `**${actor.name}** gọi trúng phóc và vừa lấy mất lá **${reqMeta.name}** của bạn!`,
+          cards: [act.requestedCard],
+        },
+      ],
       publicVoiceText: `Trúng phóc! ${target.name} phải nộp lá ${reqMeta.name} cho ${actor.name}.`,
       sfx: 'play_card',
     };
@@ -1764,7 +1827,7 @@ export function resolveNinWindow(
   }
 }
 
-function pickLeastValuableCardIndex(hand: VitCardId[]): number {
+export function pickLeastValuableCardIndex(hand: VitCardId[]): number {
   const priority: VitCardId[] = [
     'dep_to_ong',
     'phao_dap',
@@ -1857,16 +1920,25 @@ export function submitFavorCard(
     seq: state.lastVisual.seq + 1,
   };
   state.updatedAt = Date.now();
+  const receiverIntel = {
+    recipientId: receiver.id,
+    kind: 'stolen_card' as const,
+    title: 'Đã nhận bài từ Xin Đểu',
+    summary: `**${victim.name}** vừa nộp cho bạn lá **${VIT_CARD_CATALOG[given].name}**!`,
+    cards: [given],
+  };
+  const victimIntel = {
+    recipientId: victim.id,
+    kind: 'lost_card' as const,
+    title: 'Đã nộp bài Xin Đểu',
+    summary: `Bạn đã nộp lá **${VIT_CARD_CATALOG[given].name}** cho **${receiver.name}**.`,
+    cards: [given],
+  };
   return {
     ok: true,
     state,
-    privateIntel: {
-      recipientId: receiver.id,
-      kind: 'stolen_card',
-      title: 'Đã nhận bài từ Xin Đểu',
-      summary: `${victim.name} vừa nộp cho bạn lá **${VIT_CARD_CATALOG[given].name}**!`,
-      cards: [given],
-    },
+    privateIntel: receiverIntel,
+    privateIntels: [receiverIntel, victimIntel],
     publicVoiceText: `${victim.name} đã nộp một lá cho ${receiver.name}.`,
     sfx: 'play_card',
   };
