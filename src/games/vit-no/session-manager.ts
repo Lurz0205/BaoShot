@@ -63,6 +63,8 @@ interface VitSession {
   state: VitNoState;
   boardMessage?: Message;
   currentMediaIsGif: boolean;
+  /** Strictly serializes all mutating actions so Bot/human NEVER interrupts an active GIF or TTS! */
+  actionChain: Promise<void>;
   ninTimer?: NodeJS.Timeout;
   afkTimer?: NodeJS.Timeout;
   botTimer?: NodeJS.Timeout;
@@ -72,6 +74,16 @@ interface VitSession {
 
 const SESSION_IDLE_TTL_MS = 20 * 60 * 1000;
 const AFK_PROMPT_MS = 22_000;
+const GIF_SETTLE_BUFFER_MS = 280;
+const MAX_AUDIO_LOCK_WAIT_MS = 9000;
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    t.unref();
+  });
+}
 
 function computeClientGifLeadMs(media?: { isAnimated: boolean; buffer: Buffer }): number {
   if (!media?.isAnimated) return 0;
@@ -185,6 +197,50 @@ export class VitNoSessionManager {
   }
 
   /**
+   * Queues a turn/action strictly behind any currently playing GIF or TTS narration so
+   * neither Bot Vịt nor rapid button clicks EVER cut off animations or voice lines!
+   */
+  private enqueueAction(session: VitSession, task: () => Promise<void>): Promise<void> {
+    const run = async () => {
+      if (!this.byMatchId.has(session.state.matchId)) return;
+      session.busy = true;
+      try {
+        await task();
+      } catch (err) {
+        console.warn('[vit-no] Queued action error:', err);
+      } finally {
+        session.busy = false;
+      }
+    };
+    const next = session.actionChain.then(run, run);
+    session.actionChain = next.catch(() => {});
+    return next;
+  }
+
+  /**
+   * Waits until BOTH the full play-once GIF finishes on Discord clients AND all queued SFX + TTS
+   * narration finish playing in Voice Channel!
+   */
+  private async waitForGifAndVoice(
+    state: VitNoState,
+    media?: { isAnimated: boolean; durationMs: number; buffer: Buffer },
+    hasAudio?: boolean
+  ): Promise<void> {
+    const leadMs = computeClientGifLeadMs(media);
+    const minGifWait =
+      media?.isAnimated && media.durationMs > 0
+        ? media.durationMs + leadMs + GIF_SETTLE_BUFFER_MS
+        : hasAudio
+          ? 450
+          : 0;
+    const maxAudioWait = Math.max(MAX_AUDIO_LOCK_WAIT_MS, minGifWait + 3500);
+    await Promise.all([
+      sleep(minGifWait),
+      hasAudio ? this.voice.waitUntilQuiet(state.guildId, maxAudioWait) : Promise.resolve(),
+    ]);
+  }
+
+  /**
    * Updates the single board message with ZERO GIF replay:
    * Whenever the new frame OR the currently displayed message is an animated GIF,
    * sends a brand-new message and immediately deletes the old one so Discord NEVER
@@ -192,7 +248,7 @@ export class VitNoSessionManager {
    */
   private async syncBoardMessage(
     session: VitSession,
-    opts?: { forceStatic?: boolean }
+    opts?: { forceStatic?: boolean; lockControls?: boolean }
   ): Promise<ReturnType<typeof buildVitBoardPayload>['media'] | undefined> {
     if (!session.boardMessage) return undefined;
     const guildId = session.state.guildId;
@@ -201,6 +257,7 @@ export class VitNoSessionManager {
       voiceChannelName: this.voice.getConnectedChannelName(guildId),
       forceStatic: opts?.forceStatic,
       hasPendingIntel: session.latestIntelByUser.size > 0,
+      lockControls: opts?.lockControls,
     });
 
     const oldMsg = session.boardMessage;
@@ -299,6 +356,7 @@ export class VitNoSessionManager {
     const session: VitSession = {
       state,
       currentMediaIsGif: media.isAnimated,
+      actionChain: Promise.resolve(),
       busy: false,
       latestIntelByUser: new Map(),
     };
@@ -568,7 +626,10 @@ export class VitNoSessionManager {
           }
           this.voice.setAudioMode(guildId, nextMode);
           await interaction.deferUpdate();
-          await this.syncBoardMessage(session, { forceStatic: state.phase === 'playing' });
+          await this.syncBoardMessage(session, {
+            forceStatic: state.phase === 'playing',
+            lockControls: session.busy,
+          });
           return true;
         }
 
@@ -586,26 +647,29 @@ export class VitNoSessionManager {
         }
 
         case 'start': {
-          const res = startVitNoMatch(state);
-          if (!res.ok) {
-            await interaction.reply({ content: res.error!, flags: MessageFlags.Ephemeral });
+          if (state.phase !== 'lobby' || state.players.length < 2) {
+            await interaction.reply({
+              content: 'Cần tối thiểu 2 người chơi (hoặc thêm 1 Vịt Máy) để bắt đầu ván Vịt Nổ.',
+              flags: MessageFlags.Ephemeral,
+            });
             return true;
           }
           await interaction.deferUpdate();
-          await this.processActionResult(session, res);
+          void this.enqueueAction(session, async () => {
+            const res = startVitNoMatch(state);
+            if (res.ok) await this.processActionResult(session, res);
+          });
           return true;
         }
 
         case 'rematch': {
-          this.clearSessionTimers(session);
-          state.phase = 'lobby';
-          const res = startVitNoMatch(state);
-          if (!res.ok) {
-            await interaction.reply({ content: res.error!, flags: MessageFlags.Ephemeral });
-            return true;
-          }
           await interaction.deferUpdate();
-          await this.processActionResult(session, res);
+          void this.enqueueAction(session, async () => {
+            this.clearSessionTimers(session);
+            state.phase = 'lobby';
+            const res = startVitNoMatch(state);
+            if (res.ok) await this.processActionResult(session, res);
+          });
           return true;
         }
 
@@ -656,29 +720,37 @@ export class VitNoSessionManager {
         }
 
         case 'draw': {
-          const res = drawCardFromDeck(state, userId, false);
-          if (!res.ok) {
-            await interaction.reply({ content: res.error!, flags: MessageFlags.Ephemeral });
+          const seat = getPlayerSeatByUserId(state, userId);
+          if (seat === null || seat !== state.currentTurn || state.phase !== 'playing') {
+            await interaction.reply({ content: 'Chưa tới lượt bạn rút bài.', flags: MessageFlags.Ephemeral });
             return true;
           }
-          if (res.privateIntel && res.privateIntel.recipientId === userId) {
-            const intelPayload = buildVitPrivateIntelPayload(res.privateIntel);
-            await interaction.reply({ ...intelPayload, flags: MessageFlags.Ephemeral });
-          } else {
-            await interaction.deferUpdate();
-          }
-          await this.processActionResult(session, res);
+          await interaction.deferUpdate();
+          void this.enqueueAction(session, async () => {
+            const res = drawCardFromDeck(state, userId, false);
+            if (!res.ok) return;
+            if (res.privateIntel && res.privateIntel.recipientId === userId) {
+              session.latestIntelByUser.set(userId, res.privateIntel);
+              await interaction
+                .followUp({ ...buildVitPrivateIntelPayload(res.privateIntel), flags: MessageFlags.Ephemeral })
+                .catch(() => {});
+            }
+            await this.processActionResult(session, res);
+          });
           return true;
         }
 
         case 'nin': {
+          // Nín! counter can interrupt during an open 5s Nín! window!
           const res = playNinCounter(state, userId);
           if (!res.ok) {
             await interaction.reply({ content: res.error!, flags: MessageFlags.Ephemeral });
             return true;
           }
           await interaction.deferUpdate();
-          await this.processActionResult(session, res);
+          void this.enqueueAction(session, async () => {
+            await this.processActionResult(session, res);
+          });
           return true;
         }
 
@@ -695,7 +767,9 @@ export class VitNoSessionManager {
             session.ninTimer = undefined;
           }
           await interaction.deferUpdate();
-          await this.onNinWindowExpired(session);
+          void this.enqueueAction(session, async () => {
+            await this.onNinWindowExpired(session);
+          });
           return true;
         }
 
@@ -713,18 +787,25 @@ export class VitNoSessionManager {
             ...buildVitPrivateIntelPayload(pendingIntel),
             flags: MessageFlags.Ephemeral,
           });
-          await this.syncBoardMessage(session, { forceStatic: true });
+          if (!session.busy) {
+            await this.syncBoardMessage(session, { forceStatic: true });
+          }
           return true;
         }
 
         case 'last_chance': {
-          const res = pullLastChanceTrigger(state, userId);
-          if (!res.ok) {
-            await interaction.reply({ content: res.error!, flags: MessageFlags.Ephemeral });
+          if (!state.pendingLastChance || state.players[state.pendingLastChance.seat]?.id !== userId) {
+            await interaction.reply({
+              content: 'Hiện không phải lượt quay Cứu Nguy 1/6 của bạn.',
+              flags: MessageFlags.Ephemeral,
+            });
             return true;
           }
           await interaction.deferUpdate();
-          await this.processActionResult(session, res);
+          void this.enqueueAction(session, async () => {
+            const res = pullLastChanceTrigger(state, userId);
+            if (res.ok) await this.processActionResult(session, res);
+          });
           return true;
         }
 
@@ -774,13 +855,11 @@ export class VitNoSessionManager {
         }
 
         case 'forfeit': {
-          const res = forfeitVitNoPlayer(state, userId);
-          if (!res.ok) {
-            await interaction.reply({ content: res.error!, flags: MessageFlags.Ephemeral });
-            return true;
-          }
           await interaction.deferUpdate();
-          await this.processActionResult(session, res);
+          void this.enqueueAction(session, async () => {
+            const res = forfeitVitNoPlayer(state, userId);
+            if (res.ok) await this.processActionResult(session, res);
+          });
           return true;
         }
       }
@@ -822,113 +901,103 @@ export class VitNoSessionManager {
               });
               return true;
             }
-            const res = playActionCard(state, userId, cardId, aliveOpps[0].seat);
-            if (!res.ok) {
-              await interaction.update({ content: res.error!, components: [], files: [], attachments: [] });
-              return true;
-            }
             await interaction.update({
-              content: `Đã đánh **${meta.name}** lên **${aliveOpps[0].name}**! (Cửa sổ 5 giây Nín! đang mở trên bàn)`,
+              content: session.busy
+                ? `Đã nhận lệnh đánh **${meta.name}** lên **${aliveOpps[0].name}** — sẽ tự chạy ngay sau khi hoạt ảnh/giọng đọc hiện tại xong!`
+                : `Đã đánh **${meta.name}** lên **${aliveOpps[0].name}**!`,
               components: [],
               files: [],
               attachments: [],
             });
-            await this.processActionResult(session, res);
+            void this.enqueueAction(session, async () => {
+              const res = playActionCard(state, userId, cardId, aliveOpps[0].seat);
+              if (res.ok) await this.processActionResult(session, res);
+            });
             return true;
           }
 
-          const res = playActionCard(state, userId, cardId);
-          if (!res.ok) {
-            await interaction.update({ content: res.error!, components: [], files: [], attachments: [] });
-            return true;
-          }
           await interaction.update({
-            content: `Đã đánh **${meta.name}**! (Cửa sổ 5 giây Nín! đang mở trên bàn)`,
+            content: session.busy
+              ? `Đã nhận lệnh đánh **${meta.name}** — sẽ tự chạy ngay sau khi hoạt ảnh/giọng đọc hiện tại xong!`
+              : `Đã đánh **${meta.name}**!`,
             components: [],
             files: [],
             attachments: [],
           });
-          await this.processActionResult(session, res);
+          void this.enqueueAction(session, async () => {
+            const res = playActionCard(state, userId, cardId);
+            if (res.ok) await this.processActionResult(session, res);
+          });
           return true;
         }
 
         case 'play_target': {
           const cardId = parsed.extra as VitCardId;
           const targetSeat = Number(value);
-          const res = playActionCard(state, userId, cardId, targetSeat);
-          if (!res.ok) {
-            await interaction.update({ content: res.error!, components: [] });
-            return true;
-          }
           await interaction.update({
-            content: `Đã đánh **${VIT_CARD_CATALOG[cardId].name}** lên **${state.players[targetSeat]?.name}**! (Chờ 5 giây Nín!)`,
+            content: `Đã đánh **${VIT_CARD_CATALOG[cardId].name}** lên **${state.players[targetSeat]?.name}**!`,
             components: [],
           });
-          await this.processActionResult(session, res);
+          void this.enqueueAction(session, async () => {
+            const res = playActionCard(state, userId, cardId, targetSeat);
+            if (res.ok) await this.processActionResult(session, res);
+          });
           return true;
         }
 
         case 'play_blind': {
           const slotIdx = Number(value);
-          const res = playBlindCardSlot(state, userId, slotIdx);
-          if (!res.ok) {
-            await interaction.update({ content: res.error!, components: [], files: [], attachments: [] });
-            return true;
-          }
           await interaction.update({
             content: `Bạn đã đánh mù lá ở vị trí **#${slotIdx + 1}**! Xem kết quả trên bàn chính.`,
             components: [],
             files: [],
             attachments: [],
           });
-          await this.processActionResult(session, res);
+          void this.enqueueAction(session, async () => {
+            const res = playBlindCardSlot(state, userId, slotIdx);
+            if (res.ok) await this.processActionResult(session, res);
+          });
           return true;
         }
 
         case 'defuse_place': {
           const pos = value as 'top' | 'pos2' | 'pos3' | 'pos4' | 'mid' | 'bottom' | 'random';
-          const res = reinsertPendingBomb(state, userId, pos);
-          if (!res.ok) {
-            await interaction.update({ content: res.error!, components: [] });
-            return true;
-          }
           await interaction.update({
             content: 'Đã giấu bí mật lá Vịt trở lại xấp bài rút! Không ai biết vị trí bạn vừa chọn.',
             components: [],
           });
-          await this.processActionResult(session, res);
+          void this.enqueueAction(session, async () => {
+            const res = reinsertPendingBomb(state, userId, pos);
+            if (res.ok) await this.processActionResult(session, res);
+          });
           return true;
         }
 
         case 'favor_give': {
           const handIdx = Number(value);
-          const res = submitFavorCard(state, userId, handIdx);
-          if (!res.ok) {
-            await interaction.update({ content: res.error!, components: [] });
-            return true;
-          }
           await interaction.update({
             content: 'Bạn đã nộp 1 lá bài xong!',
             components: [],
           });
-          await this.processActionResult(session, res);
+          void this.enqueueAction(session, async () => {
+            const res = submitFavorCard(state, userId, handIdx);
+            if (res.ok) await this.processActionResult(session, res);
+          });
           return true;
         }
 
         case 'alter_order': {
           const order = value.split(',').map((s) => Number(s));
-          const res = submitAlterOrder(state, userId, order);
-          if (!res.ok) {
-            await interaction.update({ content: res.error!, components: [], files: [], attachments: [] });
-            return true;
-          }
           await interaction.update({
             content: 'Đã lưu thứ tự mới cho 3 lá trên đỉnh xấp rút!',
             components: [],
             files: [],
             attachments: [],
           });
-          await this.processActionResult(session, res);
+          void this.enqueueAction(session, async () => {
+            const res = submitAlterOrder(state, userId, order);
+            if (res.ok) await this.processActionResult(session, res);
+          });
           return true;
         }
 
@@ -1005,16 +1074,14 @@ export class VitNoSessionManager {
         case 'combo_pair_target': {
           const cardId = parsed.extra as VitCardId;
           const targetSeat = Number(value);
-          const res = playCombo(state, userId, { kind: 'pair', cardId, targetSeat });
-          if (!res.ok) {
-            await interaction.update({ content: res.error!, components: [] });
-            return true;
-          }
           await interaction.update({
-            content: `Đã tung **Combo Đôi** vào **${state.players[targetSeat]?.name}**! (Chờ 5 giây Nín!)`,
+            content: `Đã tung **Combo Đôi** vào **${state.players[targetSeat]?.name}**!`,
             components: [],
           });
-          await this.processActionResult(session, res);
+          void this.enqueueAction(session, async () => {
+            const res = playCombo(state, userId, { kind: 'pair', cardId, targetSeat });
+            if (res.ok) await this.processActionResult(session, res);
+          });
           return true;
         }
 
@@ -1045,46 +1112,41 @@ export class VitNoSessionManager {
           const [cardId, targetStr] = (parsed.extra ?? '').split('|');
           const targetSeat = Number(targetStr);
           const requestedCard = value as VitCardId;
-          const res = playCombo(state, userId, {
-            kind: 'triple',
-            cardId: cardId as VitCardId,
-            targetSeat,
-            requestedCard,
-          });
-          if (!res.ok) {
-            await interaction.update({ content: res.error!, components: [] });
-            return true;
-          }
           await interaction.update({
-            content: `Đã tung **Combo Ba** đòi lá **${VIT_CARD_CATALOG[requestedCard].name}** của **${state.players[targetSeat]?.name}**! (Chờ 5 giây Nín!)`,
+            content: `Đã tung **Combo Ba** đòi lá **${VIT_CARD_CATALOG[requestedCard].name}** của **${state.players[targetSeat]?.name}**!`,
             components: [],
           });
-          await this.processActionResult(session, res);
+          void this.enqueueAction(session, async () => {
+            const res = playCombo(state, userId, {
+              kind: 'triple',
+              cardId: cardId as VitCardId,
+              targetSeat,
+              requestedCard,
+            });
+            if (res.ok) await this.processActionResult(session, res);
+          });
           return true;
         }
 
         case 'combo_five_pick': {
           if (seat === null) return true;
           const wantedDiscardCard = value as VitCardId;
-          // Auto-select 5 distinct non-bomb cards prioritizing street cards & least critical
           const distinct = Array.from(
             new Set(state.players[seat].hand.filter((c) => c !== 'vit_no' && c !== 'vit_den'))
           );
           const chosen5 = distinct.slice(0, 5);
-          const res = playCombo(state, userId, {
-            kind: 'five',
-            cards: chosen5,
-            wantedDiscardCard,
-          });
-          if (!res.ok) {
-            await interaction.update({ content: res.error!, components: [] });
-            return true;
-          }
           await interaction.update({
-            content: `Đã tung **Ngũ Sắc** nhặt lá **${VIT_CARD_CATALOG[wantedDiscardCard].name}**! (Chờ 5 giây Nín!)`,
+            content: `Đã tung **Ngũ Sắc** nhặt lá **${VIT_CARD_CATALOG[wantedDiscardCard].name}**!`,
             components: [],
           });
-          await this.processActionResult(session, res);
+          void this.enqueueAction(session, async () => {
+            const res = playCombo(state, userId, {
+              kind: 'five',
+              cards: chosen5,
+              wantedDiscardCard,
+            });
+            if (res.ok) await this.processActionResult(session, res);
+          });
           return true;
         }
       }
@@ -1102,23 +1164,35 @@ export class VitNoSessionManager {
     res: VitActionResult
   ): Promise<void> {
     const { state } = session;
+    const audioMode = this.getAudioMode(state.guildId);
+    const hasTts = Boolean(res.publicVoiceText && audioMode === 'sfx_tts');
+    const hasAudio = Boolean(
+      audioMode !== 'off' &&
+        this.voice.isConnected(state.guildId) &&
+        (res.sfx || hasTts)
+    );
 
     // 1) Pre-fetch TTS while uploading GIF so voice plays with ZERO gap right after SFX!
-    if (res.publicVoiceText && this.getAudioMode(state.guildId) === 'sfx_tts') {
+    if (hasTts && res.publicVoiceText) {
       this.voice.prefetchTts(state.guildId, res.publicVoiceText);
     }
 
-    // 2) Send fresh board message FIRST (zero GIF replay!) and capture exact media timing
-    const media = await this.syncBoardMessage(session);
+    // 2) Send fresh board message FIRST (locking controls during active GIF/TTS, except finished or Nín! window!)
+    const shouldLockDuringPlayback =
+      state.phase === 'playing' && !state.ninWindow && (hasAudio || state.lastVisual.kind !== 'idle');
+    const media = await this.syncBoardMessage(session, {
+      lockControls: shouldLockDuringPlayback,
+    });
 
     // 3) Fire public-only Voice SFX + TTS synced precisely to GIF client load + impact frame!
+    let firedAudio = false;
     if (res.sfx || res.publicVoiceText) {
       const clientLeadMs = computeClientGifLeadMs(media);
       const syncDelayMs =
         res.sfx === 'victory'
           ? clientLeadMs + 100
           : (media?.sfxSyncOffsetMs ?? 0) + clientLeadMs;
-      this.voice.playVitNoCue(state.guildId, {
+      firedAudio = this.voice.playVitNoCue(state.guildId, {
         sfx: res.sfx,
         delayMs: syncDelayMs,
         publicVoiceText: res.publicVoiceText,
@@ -1152,25 +1226,86 @@ export class VitNoSessionManager {
       return;
     }
 
-    const gifTailMs = media?.isAnimated ? media.durationMs + computeClientGifLeadMs(media) + 250 : 0;
+    // 6) CRITICAL PACING: Always wait until BOTH the full GIF animation AND full SFX + TTS finish
+    //    before unlocking buttons, resolving solo Nín!, or letting Bot Vịt act!
+    await this.waitForGifAndVoice(state, media, firedAudio);
+    if (!this.byMatchId.has(state.matchId) || state.phase !== 'playing') return;
 
-    // 6) Schedule or fast-resolve the Nín! counter window (always waiting for play_card GIF to finish!)
+    // 7) Schedule Nín! window AFTER the play_card GIF + SFX finish cleanly!
     if (res.scheduleNinTimer && state.ninWindow) {
       if (session.ninTimer) clearTimeout(session.ninTimer);
       const otherAliveHumans = state.players.filter(
         (p) => p.alive && !p.isBot && p.seat !== state.ninWindow!.actorSeat
       );
       const waitMs =
-        otherAliveHumans.length === 0 ? Math.max(1350, gifTailMs) : Math.max(NIN_WINDOW_MS, gifTailMs);
+        otherAliveHumans.length === 0
+          ? 350
+          : Math.max(1500, state.ninWindow.expiresAt - Date.now());
       session.ninTimer = setTimeout(() => {
         session.ninTimer = undefined;
-        void this.onNinWindowExpired(session);
+        void this.enqueueAction(session, async () => {
+          await this.onNinWindowExpired(session);
+        });
       }, waitMs);
       session.ninTimer.unref();
       return;
     }
 
-    // 7) Schedule AFK safety timer for interactive prompts so nobody can stall the table
+    // 8) Unlock controls cleanly onto a crisp static PNG if waiting for a human turn or human prompt!
+    const active = state.players[state.currentTurn];
+    const waitingForHumanPrompt = Boolean(
+      (state.pendingDefuse && !state.players[state.pendingDefuse.seat]?.isBot) ||
+        (state.pendingFavor && !state.players[state.pendingFavor.fromSeat]?.isBot) ||
+        (state.pendingAlter && !state.players[state.pendingAlter.seat]?.isBot) ||
+        (state.pendingLastChance && !state.players[state.pendingLastChance.seat]?.isBot)
+    );
+    const waitingForHumanTurn = Boolean(
+      !state.pendingDefuse &&
+        !state.pendingFavor &&
+        !state.pendingAlter &&
+        !state.pendingLastChance &&
+        active &&
+        !active.isBot &&
+        active.alive
+    );
+    if (shouldLockDuringPlayback && (waitingForHumanPrompt || waitingForHumanTurn)) {
+      await this.syncBoardMessage(session, { forceStatic: true, lockControls: false });
+    }
+
+    // 9) If a pending interactive prompt belongs to a Bot Vịt, resolve it cleanly right after GIF+TTS!
+    if (state.pendingDefuse && state.players[state.pendingDefuse.seat]?.isBot) {
+      const bot = state.players[state.pendingDefuse.seat];
+      await sleep(350);
+      const r = reinsertPendingBomb(state, bot.id, 'random');
+      if (r.ok) await this.processActionResult(session, r);
+      return;
+    }
+    if (state.pendingLastChance && state.players[state.pendingLastChance.seat]?.isBot) {
+      const bot = state.players[state.pendingLastChance.seat];
+      await sleep(350);
+      const r = pullLastChanceTrigger(state, bot.id);
+      if (r.ok) await this.processActionResult(session, r);
+      return;
+    }
+    if (state.pendingFavor && state.players[state.pendingFavor.fromSeat]?.isBot) {
+      const bot = state.players[state.pendingFavor.fromSeat];
+      await sleep(350);
+      // Give away a non-defuse card if possible
+      const nonDefuseIdx = bot.hand.findIndex((c) => c !== 'dap_ngoi' && c !== 'vit_no' && c !== 'vit_den');
+      const r = submitFavorCard(state, bot.id, nonDefuseIdx >= 0 ? nonDefuseIdx : 0);
+      if (r.ok) await this.processActionResult(session, r);
+      return;
+    }
+    if (state.pendingAlter && state.players[state.pendingAlter.seat]?.isBot) {
+      const bot = state.players[state.pendingAlter.seat];
+      await sleep(350);
+      const order = state.pendingAlter.topCards.map((_, i) => i);
+      const r = submitAlterOrder(state, bot.id, order);
+      if (r.ok) await this.processActionResult(session, r);
+      return;
+    }
+
+    // 10) Schedule AFK safety timer for human interactive prompts so nobody can stall the table
     if (session.afkTimer) {
       clearTimeout(session.afkTimer);
       session.afkTimer = undefined;
@@ -1183,14 +1318,16 @@ export class VitNoSessionManager {
     ) {
       session.afkTimer = setTimeout(() => {
         session.afkTimer = undefined;
-        void this.onPromptAfkTimeout(session);
+        void this.enqueueAction(session, async () => {
+          await this.onPromptAfkTimeout(session);
+        });
       }, AFK_PROMPT_MS);
       session.afkTimer.unref();
       return;
     }
 
-    // 8) Schedule Bot Vịt turn after current GIF finishes playing cleanly!
-    this.scheduleBotTurnIfNeeded(session, Math.max(1500, gifTailMs + 350));
+    // 10) Schedule Bot Vịt turn after a brief natural breath (GIF + TTS already 100% done!)
+    this.scheduleBotTurnIfNeeded(session, 450);
   }
 
   private async onNinWindowExpired(session: VitSession): Promise<void> {
@@ -1207,7 +1344,7 @@ export class VitNoSessionManager {
         session.latestIntelByUser.set(recipient.id, resolved.privateIntel);
         if (resolved.privateIntel.kind === 'peek_3') {
           state.feed.push(
-            `${recipient.name} đã soi 3 lá đỉnh! Bấm nút "Xem Soi 3 Lá" hoặc "Xem / Đánh Bài" ngay tại đây để xem riêng.`
+            `${recipient.name} đã soi 3 lá đỉnh! Bấm nút "Xem Kết Quả Soi Bài" hoặc "Xem / Đánh Bài" ngay tại đây để xem riêng.`
           );
           if (state.feed.length > 8) state.feed.shift();
         }
@@ -1247,7 +1384,7 @@ export class VitNoSessionManager {
     }
   }
 
-  private scheduleBotTurnIfNeeded(session: VitSession, delayMs = 1500): void {
+  private scheduleBotTurnIfNeeded(session: VitSession, delayMs = 450): void {
     const { state } = session;
     if (state.phase !== 'playing') return;
     if (
@@ -1265,7 +1402,9 @@ export class VitNoSessionManager {
     if (session.botTimer) clearTimeout(session.botTimer);
     session.botTimer = setTimeout(() => {
       session.botTimer = undefined;
-      void this.runBotTurn(session);
+      void this.enqueueAction(session, async () => {
+        await this.runBotTurn(session);
+      });
     }, delayMs);
     session.botTimer.unref();
   }
@@ -1301,17 +1440,8 @@ export class VitNoSessionManager {
       res = drawCardFromDeck(state, bot.id, false);
     }
 
-    // If bot just defused Vịt Nổ or drew Vịt Đen first time -> reinsert automatically after 1.2s
+    // Wait for Bot's action GIF + TTS (and any bot-owned follow-up prompts) to finish cleanly!
     await this.processActionResult(session, res);
-    if (state.pendingDefuse && state.pendingDefuse.seat === bot.seat) {
-      if (session.botTimer) clearTimeout(session.botTimer);
-      session.botTimer = setTimeout(() => {
-        session.botTimer = undefined;
-        const r = reinsertPendingBomb(state, bot.id, 'random');
-        if (r.ok) void this.processActionResult(session, r);
-      }, 1200);
-      session.botTimer.unref();
-    }
   }
 
   private async trySoftVoiceMute(

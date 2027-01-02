@@ -72,6 +72,7 @@ export function buildVitBoardPayload(
     voiceChannelName?: string | null;
     forceStatic?: boolean;
     hasPendingIntel?: boolean;
+    lockControls?: boolean;
   }
 ): { payload: VitBoardPayload; media: RenderedVitMedia } {
   const media = renderVitNoBoard(state, { forceStatic: opts?.forceStatic });
@@ -130,7 +131,12 @@ export function buildVitBoardPayload(
     lines.push(formatNewestFeed(state.feed, 2));
   }
 
-  const components = buildVitBoardComponents(state, audioMode, Boolean(opts?.hasPendingIntel));
+  const components = buildVitBoardComponents(
+    state,
+    audioMode,
+    Boolean(opts?.hasPendingIntel),
+    Boolean(opts?.lockControls)
+  );
 
   return {
     media,
@@ -147,7 +153,8 @@ export function buildVitBoardPayload(
 function buildVitBoardComponents(
   state: VitNoState,
   audioMode: VitAudioMode,
-  hasPendingIntel: boolean
+  hasPendingIntel: boolean,
+  lockControls: boolean
 ): ActionRowBuilder<ButtonBuilder | StringSelectMenuBuilder>[] {
   const rows: ActionRowBuilder<ButtonBuilder | StringSelectMenuBuilder>[] = [];
 
@@ -252,7 +259,8 @@ function buildVitBoardComponents(
         new ButtonBuilder()
           .setCustomId(buildVitId('last_chance', state.matchId))
           .setLabel(`Quay Liều 1/6 Thoát Nổ! (${victim?.name ?? ''})`)
-          .setStyle(ButtonStyle.Danger),
+          .setStyle(ButtonStyle.Danger)
+          .setDisabled(lockControls),
         new ButtonBuilder()
           .setCustomId(buildVitId('hand', state.matchId))
           .setLabel('Xem Bài')
@@ -274,7 +282,8 @@ function buildVitBoardComponents(
               ? `Giấu Vịt Đen Lật Ngửa (${actor?.name ?? ''})`
               : `Giấu Vịt Nổ Bí Mật (${actor?.name ?? ''})`
           )
-          .setStyle(ButtonStyle.Success),
+          .setStyle(ButtonStyle.Success)
+          .setDisabled(lockControls),
         new ButtonBuilder()
           .setCustomId(buildVitId('hand', state.matchId))
           .setLabel('Xem Bài')
@@ -291,7 +300,8 @@ function buildVitBoardComponents(
         new ButtonBuilder()
           .setCustomId(buildVitId('open_favor', state.matchId))
           .setLabel(`Nộp 1 Lá Xin Đểu (${victim?.name ?? ''})`)
-          .setStyle(ButtonStyle.Danger),
+          .setStyle(ButtonStyle.Danger)
+          .setDisabled(lockControls),
         new ButtonBuilder()
           .setCustomId(buildVitId('hand', state.matchId))
           .setLabel('Xem Bài')
@@ -308,7 +318,8 @@ function buildVitBoardComponents(
         new ButtonBuilder()
           .setCustomId(buildVitId('open_alter', state.matchId))
           .setLabel(`Xếp 3 Lá Đỉnh (${actor?.name ?? ''})`)
-          .setStyle(ButtonStyle.Primary),
+          .setStyle(ButtonStyle.Primary)
+          .setDisabled(lockControls),
         new ButtonBuilder()
           .setCustomId(buildVitId('hand', state.matchId))
           .setLabel('Xem Bài')
@@ -321,6 +332,7 @@ function buildVitBoardComponents(
   // Standard Playing Turn Row
   const active = state.players[state.currentTurn];
   const isBotTurn = Boolean(active?.isBot);
+  const disableTurnActions = isBotTurn || lockControls;
   rows.push(
     new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()
@@ -331,12 +343,12 @@ function buildVitBoardComponents(
         .setCustomId(buildVitId('draw', state.matchId))
         .setLabel(`Rút Bài (${state.deck.length} lá)`)
         .setStyle(ButtonStyle.Success)
-        .setDisabled(isBotTurn),
+        .setDisabled(disableTurnActions),
       new ButtonBuilder()
         .setCustomId(buildVitId('combo', state.matchId))
         .setLabel('Ghép Combo')
         .setStyle(ButtonStyle.Secondary)
-        .setDisabled(isBotTurn),
+        .setDisabled(disableTurnActions),
       new ButtonBuilder()
         .setCustomId(buildVitId('cycle_audio', state.matchId))
         .setLabel(formatAudioLabel(audioMode))
@@ -345,6 +357,7 @@ function buildVitBoardComponents(
         .setCustomId(buildVitId('forfeit', state.matchId))
         .setLabel('Rút Lui')
         .setStyle(ButtonStyle.Secondary)
+        .setDisabled(lockControls)
     )
   );
 
