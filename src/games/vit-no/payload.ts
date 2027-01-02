@@ -71,6 +71,7 @@ export function buildVitBoardPayload(
     audioMode?: VitAudioMode;
     voiceChannelName?: string | null;
     forceStatic?: boolean;
+    hasPendingIntel?: boolean;
   }
 ): { payload: VitBoardPayload; media: RenderedVitMedia } {
   const media = renderVitNoBoard(state, { forceStatic: opts?.forceStatic });
@@ -84,19 +85,23 @@ export function buildVitBoardPayload(
 
   if (state.phase === 'lobby') {
     const expStr = state.enableExpansion ? '**Bật** (23 lá)' : 'Tắt (13 lá cơ bản)';
-    const lcStr = state.enableLastChance ? '**Bật** (1/6 thoát nổ)' : 'Tắt';
+    const lcStr = state.enableLastChance ? '**Bật** (hết Dập Ngòi được quay 1/6 thoát nổ)' : 'Tắt';
     const penStr = state.enablePenalty ? '**Bật**' : 'Tắt';
+    const bombsCount = Math.max(1, Math.max(2, state.players.length) - 1);
     const seatList = state.players
       .map((p, idx) => `${idx + 1}. **${p.name}**${p.isBot ? ' *(Bot)*' : ''}`)
       .join('  ·  ');
 
     lines.push(
-      `### ${pxText('px_fire', '[VỊT NỔ]')} PHÒNG CHỜ VỊT NỔ (${state.players.length}/${state.maxPlayers} người)`
+      `### ${pxText('px_fire', '[VỊT NỔ]')} PHÒNG CHỜ VỊT NỔ (${state.players.length}/${state.maxPlayers} người · ${bombsCount} bom Vịt)`
     );
     lines.push(
-      `Gói Mở Rộng: ${expStr}  ·  Bóp Cò Liều Mạng: ${lcStr}  ·  Hình Phạt: ${penStr}${voiceTag}`
+      `Gói Mở Rộng: ${expStr}  ·  Cứu Nguy 1/6: ${lcStr}  ·  Hình Phạt: ${penStr}${voiceTag}`
     );
     lines.push(seatList);
+    lines.push(
+      '-# **Ghi chú nhanh:** **Bài nền kem (`THƯỜNG`)** chỉ dùng ghép Đôi/Ba/Ngũ Sắc. **Bài nền tối** là bài Chức Năng. **Nín!** dùng để chặn hủy lá bài đối thủ vừa đánh trong 5 giây.'
+    );
     lines.push(formatNewestFeed(state.feed, 1));
   } else if (state.phase === 'finished') {
     const winner = state.players[state.winnerSeat ?? 0] ?? state.players[0];
@@ -112,7 +117,7 @@ export function buildVitBoardPayload(
     const prob = getBombDrawProbability(state);
     const dangerText = prob.topIsFaceUpVitDen
       ? '**VỊT ĐEN LẬT NGỬA Ở ĐỈNH (100% NỔ!)**'
-      : `Xấp còn **${prob.deckSize} lá** · Tỷ lệ nổ ngay: **${prob.percent}%**`;
+      : `Xấp còn **${prob.deckSize} lá** (**${prob.bombCount} bom**) · Tỷ lệ nổ ngay: **${prob.percent}%**`;
     const dirText = state.direction === 1 ? 'Chiều thuận' : 'Chiều ngược';
     const stackText = state.turnsRemaining > 1 ? ` · **GÁNH ${state.turnsRemaining} LƯỢT!**` : '';
 
@@ -128,7 +133,7 @@ export function buildVitBoardPayload(
     lines.push(formatNewestFeed(state.feed, 2));
   }
 
-  const components = buildVitBoardComponents(state, audioMode);
+  const components = buildVitBoardComponents(state, audioMode, Boolean(opts?.hasPendingIntel));
 
   return {
     media,
@@ -144,7 +149,8 @@ export function buildVitBoardPayload(
 
 function buildVitBoardComponents(
   state: VitNoState,
-  audioMode: VitAudioMode
+  audioMode: VitAudioMode,
+  hasPendingIntel: boolean
 ): ActionRowBuilder<ButtonBuilder | StringSelectMenuBuilder>[] {
   const rows: ActionRowBuilder<ButtonBuilder | StringSelectMenuBuilder>[] = [];
 
@@ -181,7 +187,7 @@ function buildVitBoardComponents(
         .setStyle(state.enableExpansion ? ButtonStyle.Success : ButtonStyle.Secondary),
       new ButtonBuilder()
         .setCustomId(buildVitId('toggle_lc', state.matchId))
-        .setLabel(state.enableLastChance ? 'Bóp Cò 1/6: BẬT' : 'Bóp Cò 1/6: TẮT')
+        .setLabel(state.enableLastChance ? 'Cứu Nguy 1/6: BẬT' : 'Cứu Nguy 1/6: TẮT')
         .setStyle(state.enableLastChance ? ButtonStyle.Success : ButtonStyle.Secondary),
       new ButtonBuilder()
         .setCustomId(buildVitId('toggle_pen', state.matchId))
@@ -225,18 +231,18 @@ function buildVitBoardComponents(
           .setCustomId(buildVitId('nin', state.matchId))
           .setLabel(
             isBlocking
-              ? `NÍN CHỒNG! (Lần ${state.ninWindow.ninCount + 1} · 5s)`
-              : `NÍN! CHẶN NGAY (5s)`
+              ? `Nín Chồng! (Đánh tiếp · Lần ${state.ninWindow.ninCount + 1})`
+              : `Chặn bằng lá NÍN! (Hủy lá này)`
           )
           .setStyle(ButtonStyle.Danger),
         new ButtonBuilder()
+          .setCustomId(buildVitId('skip_nin', state.matchId))
+          .setLabel('Không chặn (Chạy ngay)')
+          .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
           .setCustomId(buildVitId('hand', state.matchId))
           .setLabel('Xem Bài Của Tôi')
-          .setStyle(ButtonStyle.Primary),
-        new ButtonBuilder()
-          .setCustomId(buildVitId('cycle_audio', state.matchId))
-          .setLabel(formatAudioLabel(audioMode))
-          .setStyle(ButtonStyle.Secondary)
+          .setStyle(ButtonStyle.Primary)
       )
     );
     return rows;
@@ -248,7 +254,7 @@ function buildVitBoardComponents(
       new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
           .setCustomId(buildVitId('last_chance', state.matchId))
-          .setLabel(`Bóp Cò Liều Mạng (${victim?.name ?? ''} · 1/6 thoát nổ!)`)
+          .setLabel(`Quay Liều 1/6 Thoát Nổ! (${victim?.name ?? ''})`)
           .setStyle(ButtonStyle.Danger),
         new ButtonBuilder()
           .setCustomId(buildVitId('hand', state.matchId))
@@ -345,6 +351,17 @@ function buildVitBoardComponents(
     )
   );
 
+  if (hasPendingIntel) {
+    rows.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(buildVitId('open_intel', state.matchId))
+          .setLabel('Xem Kết Quả Soi Bài (Chỉ Mình Bạn)')
+          .setStyle(ButtonStyle.Success)
+      )
+    );
+  }
+
   return rows;
 }
 
@@ -428,9 +445,18 @@ export function buildVitPrivateHandPayload(
     components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(playMenu));
   }
 
-  const summaryList = Array.from(counts.entries())
-    .map(([id, qty]) => `**${VIT_CARD_CATALOG[id].name}**${qty > 1 ? ` ×${qty}` : ''}`)
-    .join(' · ');
+  // Separate Action/Defense cards vs Normal Combo cards clearly in text too!
+  const actionList: string[] = [];
+  const normalList: string[] = [];
+  for (const [id, qty] of counts.entries()) {
+    const meta = VIT_CARD_CATALOG[id];
+    const entry = `**${meta.name}**${qty > 1 ? ` ×${qty}` : ''}`;
+    if (meta.category === 'combo') {
+      normalList.push(entry);
+    } else {
+      actionList.push(entry);
+    }
+  }
 
   const passiveNotes: string[] = [];
   if (player.hand.includes('chong_giap_vit')) {
@@ -447,13 +473,18 @@ export function buildVitPrivateHandPayload(
 
   return {
     content: [
-      `### BÀI RIÊNG CỦA ${player.name.toUpperCase()} (${player.hand.length} lá)`,
-      summaryList || '_Không còn lá nào trên tay._',
+      `### BÀI RIÊNG CỦA ${player.name.toUpperCase()} (${player.hand.length} lá — chỉ mình bạn thấy)`,
+      actionList.length > 0 ? `• **Bài Chức Năng / Phòng Thủ (Nền Tối):** ${actionList.join(' · ')}` : null,
+      normalList.length > 0
+        ? `• **Bài Thường Ghép Combo (Nền Kem):** ${normalList.join(' · ')}`
+        : null,
       ...passiveNotes.map((n) => `-# ${n}`),
       isMyTurn
-        ? '-# Đang tới lượt bạn! Chọn lá ở menu dưới, bấm Ghép Combo, hoặc bấm Rút Bài trên bàn.'
-        : '-# Chỉ mình bạn thấy tin nhắn này.',
-    ].join('\n'),
+        ? '-# Đang tới lượt bạn! Chọn bài Chức Năng ở menu dưới, bấm Ghép Combo cho Bài Thường, hoặc bấm Rút Bài.'
+        : '-# Chỉ mình bạn thấy tin nhắn này ngay trong kênh chat.',
+    ]
+      .filter(Boolean)
+      .join('\n'),
     embeds: [],
     files: [file],
     components,

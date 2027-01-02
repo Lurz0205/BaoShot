@@ -373,6 +373,7 @@ export interface NinWindowState {
 
 export type VitAnimKind =
   | 'lobby'
+  | 'deal'
   | 'idle'
   | 'draw_safe'
   | 'play_card'
@@ -472,6 +473,7 @@ export interface VitActionResult {
   publicVoiceText?: string;
   /** Optional SFX kind from shared voice bank */
   sfx?:
+    | 'deal'
     | 'draw_safe'
     | 'play_card'
     | 'nin'

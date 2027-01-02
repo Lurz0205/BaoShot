@@ -321,7 +321,8 @@ export type SoundEffectKind =
   | 'item_inverter'
   | 'item_adrenaline'
   | 'item_expired_meds'
-  | 'item_jammer';
+  | 'item_jammer'
+  | 'victory';
 
 export interface ActionResult {
   ok: boolean;

@@ -54,6 +54,7 @@ const AUDIO_FILES: Record<SoundEffectKind, string> = {
   item_adrenaline: 'item_adrenaline.ogg',
   item_expired_meds: 'item_expired_meds.ogg',
   item_jammer: 'item_jammer.ogg',
+  victory: 'victory.ogg',
 };
 
 type QueuedAudioItem =
@@ -274,13 +275,14 @@ export class VoiceSfxManager {
   /**
    * Plays a public-only Vịt Nổ SFX and/or TTS cue respecting the guild's 3-level mode:
    * - 'off': silent
-   * - 'sfx': SFX only (no TTS)
-   * - 'sfx_tts': SFX + Edge Neural Vietnamese public narration
+   * - 'sfx': dedicated Vịt Nổ SFX from assets/audio/vitno/*.ogg ONLY (NEVER falls back to Cò Quay SFX!)
+   * - 'sfx_tts': dedicated Vịt Nổ SFX + clean, non-overlapping Vietnamese public narration
    */
   playVitNoCue(
     guildId: string | undefined,
     cue: {
       sfx?:
+        | 'deal'
         | 'draw_safe'
         | 'play_card'
         | 'nin'
@@ -299,45 +301,48 @@ export class VoiceSfxManager {
     if (mode === 'off') return false;
     this.ensureBanksLoaded();
 
-    const fallbackMap: Record<string, SoundEffectKind> = {
-      draw_safe: 'shell_drop',
-      play_card: 'item_inverter',
-      nin: 'item_jammer',
-      boom: 'live_shot',
-      defuse: 'item_handsaw',
-      last_chance_win: 'blank_shot',
-      last_chance_boom: 'live_shot',
-      victory: 'item_beer',
-    };
+    const sfxBuf = cue.sfx ? this.vitnoSfxBank.get(cue.sfx) : undefined;
+    const cleanVoice =
+      mode === 'sfx_tts' && cue.publicVoiceText
+        ? cue.publicVoiceText
+            .replace(/\*\*/g, '')
+            .replace(/\bx2\b/gi, 'hai lượt')
+            .replace(/1\/6/g, 'một phần sáu')
+            .replace(/\b5s\b/gi, 'năm giây')
+            .replace(/[^\p{L}\p{N}\s.,]/gu, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+        : '';
 
-    let queued = false;
-    if (cue.sfx) {
-      const customBuf = this.vitnoSfxBank.get(cue.sfx);
-      const fallbackKind = fallbackMap[cue.sfx];
-      const sfxBuf = customBuf ?? (fallbackKind ? this.sfxBank.get(fallbackKind) : undefined);
+    if (!sfxBuf && !cleanVoice) return false;
+
+    // Always clear stale pending audio before a new Vịt Nổ event so old TTS NEVER piles up or plays out of order!
+    for (const oldTimer of state.pendingTimers) {
+      clearTimeout(oldTimer);
+    }
+    state.pendingTimers.clear();
+    state.queue.length = 0;
+    state.currentResource = null;
+    state.processing = false;
+    if (state.player.state.status !== AudioPlayerStatus.Idle) {
+      state.player.stop(true);
+    }
+
+    if (cue.sfx === 'victory' && cleanVoice && sfxBuf) {
+      // Announce the winner first, then play the full victory fanfare!
+      state.queue.push({ type: 'tts_dynamic', text: cleanVoice });
+      state.queue.push({ type: 'buffer', ogg: sfxBuf, label: `vitno_sfx:${cue.sfx}` });
+    } else {
       if (sfxBuf) {
-        state.queue.length = 0;
-        state.currentResource = null;
-        state.processing = false;
-        if (state.player.state.status !== AudioPlayerStatus.Idle) {
-          state.player.stop(true);
-        }
         state.queue.push({ type: 'buffer', ogg: sfxBuf, label: `vitno_sfx:${cue.sfx}` });
-        queued = true;
+      }
+      if (cleanVoice) {
+        state.queue.push({ type: 'tts_dynamic', text: cleanVoice });
       }
     }
 
-    if (mode === 'sfx_tts' && cue.publicVoiceText && cue.publicVoiceText.trim().length > 0) {
-      for (const chunk of splitTtsChunks(cue.publicVoiceText)) {
-        state.queue.push({ type: 'tts_dynamic', text: chunk });
-        queued = true;
-      }
-    }
-
-    if (queued) {
-      void this.pumpQueue(guildId);
-    }
-    return queued;
+    void this.pumpQueue(guildId);
+    return true;
   }
 
   getLoadedStaticClipCount(): number {

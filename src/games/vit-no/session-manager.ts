@@ -188,6 +188,7 @@ export class VitNoSessionManager {
       audioMode: this.getAudioMode(guildId),
       voiceChannelName: this.voice.getConnectedChannelName(guildId),
       forceStatic: opts?.forceStatic,
+      hasPendingIntel: session.latestIntelByUser.size > 0,
     });
     try {
       await session.boardMessage.edit(payload);
@@ -227,12 +228,12 @@ export class VitNoSessionManager {
     const fallbackName = getDisplayName(interaction.member, interaction.user.username);
     const profile = this.getProfile(guildId, interaction.user.id, fallbackName);
 
-    // Auto-join voice if host is already inside a voice channel
+    // Auto-join voice if host is already inside a voice channel (default to 'sfx' only — no unsolicited TTS!)
     const voiceCh = getVoiceChannel(interaction.member);
     if (voiceCh && !this.voice.isConnected(guildId)) {
       const joined = await this.voice.joinChannel(voiceCh);
       if (joined.ok) {
-        this.voice.setAudioMode(guildId, 'sfx_tts');
+        this.voice.setAudioMode(guildId, 'sfx');
       }
     }
 
@@ -638,6 +639,41 @@ export class VitNoSessionManager {
           }
           await interaction.deferUpdate();
           await this.processActionResult(session, res);
+          return true;
+        }
+
+        case 'skip_nin': {
+          if (!state.ninWindow) {
+            await interaction.reply({
+              content: 'Lá bài vừa rồi đã chạy xong rồi.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return true;
+          }
+          if (session.ninTimer) {
+            clearTimeout(session.ninTimer);
+            session.ninTimer = undefined;
+          }
+          await interaction.deferUpdate();
+          await this.onNinWindowExpired(session);
+          return true;
+        }
+
+        case 'open_intel': {
+          const pendingIntel = session.latestIntelByUser.get(userId);
+          if (!pendingIntel) {
+            await interaction.reply({
+              content: 'Bạn không có kết quả soi bài bí mật nào chưa xem.',
+              flags: MessageFlags.Ephemeral,
+            });
+            return true;
+          }
+          session.latestIntelByUser.delete(userId);
+          await interaction.reply({
+            ...buildVitPrivateIntelPayload(pendingIntel),
+            flags: MessageFlags.Ephemeral,
+          });
+          await this.syncBoardMessage(session, { forceStatic: true });
           return true;
         }
 
@@ -1065,13 +1101,19 @@ export class VitNoSessionManager {
       return;
     }
 
-    // 5) Schedule or reset the 5-second Nín! window timer
+    // 5) Schedule or fast-resolve the Nín! counter window
     if (res.scheduleNinTimer && state.ninWindow) {
       if (session.ninTimer) clearTimeout(session.ninTimer);
+      // If NO other alive human player exists (playing solo vs Bot Vịt), resolve quickly (600ms)
+      // instead of making the human stare at a pointless 5-second countdown!
+      const otherAliveHumans = state.players.filter(
+        (p) => p.alive && !p.isBot && p.seat !== state.ninWindow!.actorSeat
+      );
+      const waitMs = otherAliveHumans.length === 0 ? 600 : NIN_WINDOW_MS;
       session.ninTimer = setTimeout(() => {
         session.ninTimer = undefined;
         void this.onNinWindowExpired(session);
-      }, NIN_WINDOW_MS);
+      }, waitMs);
       session.ninTimer.unref();
       return;
     }
@@ -1106,21 +1148,16 @@ export class VitNoSessionManager {
     const resolved = resolveNinWindow(state);
     if (!resolved.ok) return;
 
-    // If resolution produced private intel (e.g. Soi 3 Lá / Combo Đôi), store it for ephemeral Xem Bài
-    // AND quietly try DMing the recipient so players with closed DMs NEVER miss secret peeks!
-    if (resolved.privateIntel && session.boardMessage) {
+    // ALWAYS keep private intel inside the chat channel as Ephemeral (NEVER send DMs via user.send!)
+    if (resolved.privateIntel) {
       const recipient = state.players.find((p) => p.id === resolved.privateIntel?.recipientId);
       if (recipient && !recipient.isBot) {
         session.latestIntelByUser.set(recipient.id, resolved.privateIntel);
         if (resolved.privateIntel.kind === 'peek_3') {
-          state.feed.push(`${recipient.name} đã soi 3 lá đỉnh! Bấm "Xem / Đánh Bài" để xem bí mật.`);
+          state.feed.push(
+            `${recipient.name} đã soi 3 lá đỉnh! Bấm nút "Xem Soi 3 Lá" hoặc "Xem / Đánh Bài" ngay tại đây để xem riêng.`
+          );
           if (state.feed.length > 8) state.feed.shift();
-        }
-        try {
-          const user = await session.boardMessage.client.users.fetch(recipient.id);
-          await user.send(buildVitPrivateIntelPayload(resolved.privateIntel));
-        } catch {
-          // DMs closed — player will automatically receive the ephemeral preview when clicking Xem Bài!
         }
       }
     }

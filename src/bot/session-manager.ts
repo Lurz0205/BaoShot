@@ -288,6 +288,19 @@ export class GameSessionManager {
       return;
     }
 
+    if (res.soundEffect === 'victory') {
+      // Announce winner first, then launch the epic victory fanfare right after!
+      this.voice.scheduleSyncedAudio(state.guildId, {
+        matchId: state.matchId,
+        sfx: 'victory',
+        delayMs: (res.soundDelayMs ?? 2400) + clientLeadMs,
+        voiceDelayMs: clientLeadMs + 100,
+        tts: res.ttsNarration,
+        voiceCue: res.voiceCue,
+      });
+      return;
+    }
+
     const baseOffsetMs = res.soundEffect
       ? (media?.sfxSyncOffsetMs ?? res.soundDelayMs ?? 0)
       : (res.soundDelayMs ?? (media?.isAnimated ? 250 : 0));
@@ -1638,7 +1651,16 @@ export class GameSessionManager {
           this.voice.prefetchTts(state.guildId, tts, state.matchId, voiceCue);
           const finRender = this.buildPayloadWithMeta(state, false);
           await this.replaceBoardMessage(session, finRender.payload, finRender.media.isAnimated);
-          this.triggerSyncedAudio(state, { ttsNarration: tts, voiceCue }, finRender.media);
+          this.triggerSyncedAudio(
+            state,
+            {
+              soundEffect: 'victory',
+              soundDelayMs: 2400,
+              ttsNarration: tts,
+              voiceCue,
+            },
+            finRender.media
+          );
           await this.voice.waitUntilQuiet(state.guildId, MAX_AUDIO_LOCK_WAIT_MS);
           this.voice.clearMatchVoices(state.matchId);
         } else {

@@ -1,10 +1,44 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { PNG } from 'pngjs';
-import gifenc from 'gifenc';
+import * as gifencNs from 'gifenc';
 import { drawPixelText, type RGBA } from './pixel-font';
 
-const { GIFEncoder, quantize } = gifenc;
+type GifencEncoderFn = () => {
+  writeFrame: (
+    index: Uint8Array,
+    width: number,
+    height: number,
+    opts?: Record<string, unknown>
+  ) => void;
+  finish: () => void;
+  bytes: () => Uint8Array;
+  bytesView: () => Uint8Array;
+};
+type GifencQuantizeFn = (
+  rgba: Uint8Array,
+  maxColors: number,
+  opts?: Record<string, unknown>
+) => number[][];
+
+interface GifencModuleShape {
+  GIFEncoder?: GifencEncoderFn;
+  quantize?: GifencQuantizeFn;
+  default?: GifencModuleShape | GifencEncoderFn;
+}
+
+const rawGifenc = gifencNs as unknown as GifencModuleShape;
+const gifencDef = rawGifenc.default;
+const GIFEncoder: GifencEncoderFn =
+  typeof rawGifenc.GIFEncoder === 'function'
+    ? rawGifenc.GIFEncoder
+    : typeof gifencDef === 'function'
+      ? gifencDef
+      : (gifencDef as GifencModuleShape).GIFEncoder!;
+const quantize: GifencQuantizeFn =
+  typeof rawGifenc.quantize === 'function'
+    ? rawGifenc.quantize
+    : (gifencDef as GifencModuleShape).quantize!;
 
 export interface SpriteData {
   width: number;

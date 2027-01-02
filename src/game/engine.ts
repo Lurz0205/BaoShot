@@ -797,6 +797,8 @@ export function applyPendingTransition(
       ok: true,
       state,
       triggerDealerTurn: false,
+      soundEffect: 'victory',
+      soundDelayMs: 2600,
       voiceCue: {
         matchSentenceKey: `win:${winSeat}`,
         clipId: pickRandom(['endgame_win_1', 'endgame_win_2'], rng),

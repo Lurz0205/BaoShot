@@ -56,10 +56,20 @@ test('Deck setup deals 1 Dập Ngòi + 6 safe cards per player and embeds bombs 
   }
   const vitNoCount = state.deck.filter((c) => c === 'vit_no').length;
   const vitDenCount = state.deck.filter((c) => c === 'vit_den').length;
-  // 4 players -> 2 Vịt Nổ + 1 Vịt Đen Hạt Nhân = 3 bombs total
+  // 4 players -> 2 Vịt Nổ + 1 Vịt Đen Hạt Nhân = 3 bombs total (strictly N - 1)
   assert.equal(vitNoCount, 2);
   assert.equal(vitDenCount, 1);
+  assert.equal(state.lastVisual.kind, 'deal');
   assert.ok(getBombDrawProbability(state).percent > 0 && getBombDrawProbability(state).percent < 100);
+
+  // Strictly N - 1 total bombs for every N from 2..6 in BOTH Base and Expansion modes!
+  for (const exp of [false, true]) {
+    for (let n = 2; n <= 6; n++) {
+      const s = makeStartedMatch({ players: n, enableExpansion: exp });
+      const totalBombs = s.deck.filter((c) => c === 'vit_no' || c === 'vit_den').length;
+      assert.equal(totalBombs, n - 1, `Expected ${n - 1} bombs for n=${n}, expansion=${exp}`);
+    }
+  }
 });
 
 test('Dập Ngòi defuses Vịt Nổ and allows secret reinsert at top/bottom', () => {
