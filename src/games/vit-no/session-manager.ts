@@ -62,6 +62,7 @@ import {
 interface VitSession {
   state: VitNoState;
   boardMessage?: Message;
+  currentMediaIsGif: boolean;
   ninTimer?: NodeJS.Timeout;
   afkTimer?: NodeJS.Timeout;
   botTimer?: NodeJS.Timeout;
@@ -71,6 +72,11 @@ interface VitSession {
 
 const SESSION_IDLE_TTL_MS = 20 * 60 * 1000;
 const AFK_PROMPT_MS = 22_000;
+
+function computeClientGifLeadMs(media?: { isAnimated: boolean; buffer: Buffer }): number {
+  if (!media?.isAnimated) return 0;
+  return Math.min(550, Math.max(220, Math.round(media.buffer.length / 420)));
+}
 
 function getVoiceChannel(
   member: ChatInputCommandInteraction['member'] | ButtonInteraction['member'] | StringSelectMenuInteraction['member']
@@ -178,23 +184,56 @@ export class VitNoSessionManager {
     return this.voice.getAudioMode(guildId);
   }
 
+  /**
+   * Updates the single board message with ZERO GIF replay:
+   * Whenever the new frame OR the currently displayed message is an animated GIF,
+   * sends a brand-new message and immediately deletes the old one so Discord NEVER
+   * replays the previous GIF before playing the new one!
+   */
   private async syncBoardMessage(
     session: VitSession,
     opts?: { forceStatic?: boolean }
-  ): Promise<void> {
-    if (!session.boardMessage) return;
+  ): Promise<ReturnType<typeof buildVitBoardPayload>['media'] | undefined> {
+    if (!session.boardMessage) return undefined;
     const guildId = session.state.guildId;
-    const { payload } = buildVitBoardPayload(session.state, {
+    const { payload, media } = buildVitBoardPayload(session.state, {
       audioMode: this.getAudioMode(guildId),
       voiceChannelName: this.voice.getConnectedChannelName(guildId),
       forceStatic: opts?.forceStatic,
       hasPendingIntel: session.latestIntelByUser.size > 0,
     });
+
+    const oldMsg = session.boardMessage;
+    const mustReplace = media.isAnimated || session.currentMediaIsGif;
+
+    if (mustReplace) {
+      const ch = oldMsg.channel;
+      if (ch && ch.isSendable()) {
+        try {
+          const newMsg = await ch.send({
+            content: payload.content,
+            embeds: payload.embeds,
+            files: payload.files,
+            components: payload.components,
+          });
+          session.boardMessage = newMsg;
+          session.state.messageId = newMsg.id;
+          session.currentMediaIsGif = media.isAnimated;
+          void oldMsg.delete().catch(() => {});
+          return media;
+        } catch (err) {
+          console.warn('[vit-no] channel.send replace fallback to edit:', err);
+        }
+      }
+    }
+
     try {
-      await session.boardMessage.edit(payload);
+      await oldMsg.edit(payload);
+      session.currentMediaIsGif = media.isAnimated;
     } catch (err) {
       console.warn('[vit-no] Failed editing board message:', err);
     }
+    return media;
   }
 
   /**
@@ -228,12 +267,12 @@ export class VitNoSessionManager {
     const fallbackName = getDisplayName(interaction.member, interaction.user.username);
     const profile = this.getProfile(guildId, interaction.user.id, fallbackName);
 
-    // Auto-join voice if host is already inside a voice channel (default to 'sfx' only — no unsolicited TTS!)
+    // Auto-join voice if host is already inside a voice channel (default to 'sfx_tts' with full voice!)
     const voiceCh = getVoiceChannel(interaction.member);
     if (voiceCh && !this.voice.isConnected(guildId)) {
       const joined = await this.voice.joinChannel(voiceCh);
       if (joined.ok) {
-        this.voice.setAudioMode(guildId, 'sfx');
+        this.voice.setAudioMode(guildId, 'sfx_tts');
       }
     }
 
@@ -247,21 +286,22 @@ export class VitNoSessionManager {
       hostAvatarSprite: profile.avatarSprite,
       hostRankTierId: profile.rankTierId,
       maxPlayers: opts?.maxPlayers ?? 4,
-      enableExpansion: opts?.enableExpansion ?? true,
+      enableExpansion: opts?.enableExpansion ?? false,
       enableLastChance: opts?.enableLastChance ?? true,
       enablePenalty: opts?.enablePenalty ?? true,
     });
 
-    const session: VitSession = {
-      state,
-      busy: false,
-      latestIntelByUser: new Map(),
-    };
-
-    const { payload } = buildVitBoardPayload(state, {
+    const { payload, media } = buildVitBoardPayload(state, {
       audioMode: this.getAudioMode(guildId),
       voiceChannelName: this.voice.getConnectedChannelName(guildId),
     });
+
+    const session: VitSession = {
+      state,
+      currentMediaIsGif: media.isAnimated,
+      busy: false,
+      latestIntelByUser: new Map(),
+    };
 
     let msg: Message;
     if (interaction.isChatInputCommand()) {
@@ -313,7 +353,7 @@ export class VitNoSessionManager {
 
     // sub === 'choi'
     const maxPlayers = interaction.options.getInteger('so_nguoi') ?? 4;
-    const enableExpansion = interaction.options.getBoolean('goi_mo_rong') ?? true;
+    const enableExpansion = interaction.options.getBoolean('goi_mo_rong') ?? false;
     const enableLastChance = interaction.options.getBoolean('bop_co') ?? true;
     const enablePenalty = interaction.options.getBoolean('hinh_phat') ?? true;
 
@@ -1063,18 +1103,29 @@ export class VitNoSessionManager {
   ): Promise<void> {
     const { state } = session;
 
-    // 1) Play public-only Voice SFX / TTS (NEVER speaks secret intel!)
+    // 1) Pre-fetch TTS while uploading GIF so voice plays with ZERO gap right after SFX!
+    if (res.publicVoiceText && this.getAudioMode(state.guildId) === 'sfx_tts') {
+      this.voice.prefetchTts(state.guildId, res.publicVoiceText);
+    }
+
+    // 2) Send fresh board message FIRST (zero GIF replay!) and capture exact media timing
+    const media = await this.syncBoardMessage(session);
+
+    // 3) Fire public-only Voice SFX + TTS synced precisely to GIF client load + impact frame!
     if (res.sfx || res.publicVoiceText) {
+      const clientLeadMs = computeClientGifLeadMs(media);
+      const syncDelayMs =
+        res.sfx === 'victory'
+          ? clientLeadMs + 100
+          : (media?.sfxSyncOffsetMs ?? 0) + clientLeadMs;
       this.voice.playVitNoCue(state.guildId, {
         sfx: res.sfx,
+        delayMs: syncDelayMs,
         publicVoiceText: res.publicVoiceText,
       });
     }
 
-    // 2) Update single full-width board message
-    await this.syncBoardMessage(session);
-
-    // 3) Apply optional soft 10s Voice Mute punishment if victim exploded & enablePenalty is ON
+    // 4) Apply optional soft 10s Voice Mute punishment if victim exploded & enablePenalty is ON
     if (res.explodedSeat !== undefined && state.enablePenalty && state.guildId && session.boardMessage?.guild) {
       const victim = state.players[res.explodedSeat];
       if (victim && !victim.isBot) {
@@ -1082,7 +1133,7 @@ export class VitNoSessionManager {
       }
     }
 
-    // 4) If match finished -> settle shared leaderboard points & clear ALL timers!
+    // 5) If match finished -> settle shared leaderboard points & clear ALL timers!
     if (state.phase === 'finished') {
       this.clearSessionTimers(session);
       const winner = state.players[state.winnerSeat ?? 0];
@@ -1101,15 +1152,16 @@ export class VitNoSessionManager {
       return;
     }
 
-    // 5) Schedule or fast-resolve the Nín! counter window
+    const gifTailMs = media?.isAnimated ? media.durationMs + computeClientGifLeadMs(media) + 250 : 0;
+
+    // 6) Schedule or fast-resolve the Nín! counter window (always waiting for play_card GIF to finish!)
     if (res.scheduleNinTimer && state.ninWindow) {
       if (session.ninTimer) clearTimeout(session.ninTimer);
-      // If NO other alive human player exists (playing solo vs Bot Vịt), resolve quickly (600ms)
-      // instead of making the human stare at a pointless 5-second countdown!
       const otherAliveHumans = state.players.filter(
         (p) => p.alive && !p.isBot && p.seat !== state.ninWindow!.actorSeat
       );
-      const waitMs = otherAliveHumans.length === 0 ? 600 : NIN_WINDOW_MS;
+      const waitMs =
+        otherAliveHumans.length === 0 ? Math.max(1350, gifTailMs) : Math.max(NIN_WINDOW_MS, gifTailMs);
       session.ninTimer = setTimeout(() => {
         session.ninTimer = undefined;
         void this.onNinWindowExpired(session);
@@ -1118,7 +1170,7 @@ export class VitNoSessionManager {
       return;
     }
 
-    // 6) Schedule AFK safety timer for interactive prompts so nobody can stall the table
+    // 7) Schedule AFK safety timer for interactive prompts so nobody can stall the table
     if (session.afkTimer) {
       clearTimeout(session.afkTimer);
       session.afkTimer = undefined;
@@ -1137,8 +1189,8 @@ export class VitNoSessionManager {
       return;
     }
 
-    // 7) Schedule Bot Vịt turn if active player is a Bot!
-    this.scheduleBotTurnIfNeeded(session);
+    // 8) Schedule Bot Vịt turn after current GIF finishes playing cleanly!
+    this.scheduleBotTurnIfNeeded(session, Math.max(1500, gifTailMs + 350));
   }
 
   private async onNinWindowExpired(session: VitSession): Promise<void> {
@@ -1195,7 +1247,7 @@ export class VitNoSessionManager {
     }
   }
 
-  private scheduleBotTurnIfNeeded(session: VitSession): void {
+  private scheduleBotTurnIfNeeded(session: VitSession, delayMs = 1500): void {
     const { state } = session;
     if (state.phase !== 'playing') return;
     if (
@@ -1214,7 +1266,7 @@ export class VitNoSessionManager {
     session.botTimer = setTimeout(() => {
       session.botTimer = undefined;
       void this.runBotTurn(session);
-    }, 1500);
+    }, delayMs);
     session.botTimer.unref();
   }
 

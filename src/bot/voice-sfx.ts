@@ -19,7 +19,7 @@ import {
 } from '@discordjs/voice';
 import type { VoiceBasedChannel } from 'discord.js';
 import type { SoundEffectKind, VoiceNarrationCue } from '../game/types';
-import { fetchEdgeNeuralTtsMp3 } from './edge-tts';
+import { fetchEdgeNeuralTtsMp3, fetchGoogleTranslateTtsMp3 } from './edge-tts';
 
 export type { SoundEffectKind };
 
@@ -223,6 +223,8 @@ export class VoiceSfxManager {
   private readonly matchVoiceBanks = new Map<string, Map<string, Buffer>>();
   private readonly ttsOggCache = new Map<string, Buffer>();
   private readonly inflightTts = new Map<string, Promise<Buffer | null>>();
+  private edgeFailCount = 0;
+  private edgeCooldownUntil = 0;
   private banksLoaded = false;
 
   private ensureBanksLoaded(): void {
@@ -291,6 +293,8 @@ export class VoiceSfxManager {
         | 'last_chance_win'
         | 'last_chance_boom'
         | 'victory';
+      /** Sync delay in ms (GIF client load lead + animation impact offset) */
+      delayMs?: number;
       publicVoiceText?: string;
     }
   ): boolean {
@@ -309,39 +313,68 @@ export class VoiceSfxManager {
             .replace(/\bx2\b/gi, 'hai lượt')
             .replace(/1\/6/g, 'một phần sáu')
             .replace(/\b5s\b/gi, 'năm giây')
-            .replace(/[^\p{L}\p{N}\s.,]/gu, ' ')
+            .replace(/[^\p{L}\p{N}\s.,!?]/gu, ' ')
             .replace(/\s+/g, ' ')
             .trim()
         : '';
 
     if (!sfxBuf && !cleanVoice) return false;
 
-    // Always clear stale pending audio before a new Vịt Nổ event so old TTS NEVER piles up or plays out of order!
+    // Pre-synthesize TTS in parallel during the GIF delay so it plays with ZERO gap right after SFX!
+    if (cleanVoice) {
+      for (const chunk of splitTtsChunks(cleanVoice)) {
+        void this.getOrSynthesizeTtsOgg(chunk);
+      }
+    }
+
+    // Clear any stale pending audio from an older turn so old SFX/TTS never piles up!
     for (const oldTimer of state.pendingTimers) {
       clearTimeout(oldTimer);
     }
     state.pendingTimers.clear();
-    state.queue.length = 0;
-    state.currentResource = null;
-    state.processing = false;
-    if (state.player.state.status !== AudioPlayerStatus.Idle) {
-      state.player.stop(true);
-    }
 
-    if (cue.sfx === 'victory' && cleanVoice && sfxBuf) {
-      // Announce the winner first, then play the full victory fanfare!
-      state.queue.push({ type: 'tts_dynamic', text: cleanVoice });
-      state.queue.push({ type: 'buffer', ogg: sfxBuf, label: `vitno_sfx:${cue.sfx}` });
+    const fireNow = () => {
+      const liveState = this.guilds.get(guildId);
+      if (!liveState) return;
+      liveState.queue.length = 0;
+      liveState.currentResource = null;
+      liveState.processing = false;
+      if (liveState.player.state.status !== AudioPlayerStatus.Idle) {
+        liveState.player.stop(true);
+      }
+
+      if (cue.sfx === 'victory' && cleanVoice && sfxBuf) {
+        // Announce the winner first, then play the full victory fanfare!
+        for (const chunk of splitTtsChunks(cleanVoice)) {
+          liveState.queue.push({ type: 'tts_dynamic', text: chunk });
+        }
+        liveState.queue.push({ type: 'buffer', ogg: sfxBuf, label: `vitno_sfx:${cue.sfx}` });
+      } else {
+        if (sfxBuf) {
+          liveState.queue.push({ type: 'buffer', ogg: sfxBuf, label: `vitno_sfx:${cue.sfx}` });
+        }
+        if (cleanVoice) {
+          for (const chunk of splitTtsChunks(cleanVoice)) {
+            liveState.queue.push({ type: 'tts_dynamic', text: chunk });
+          }
+        }
+      }
+
+      void this.pumpQueue(guildId);
+    };
+
+    const delay = Math.max(0, Math.round(cue.delayMs ?? 0));
+    if (delay === 0) {
+      fireNow();
     } else {
-      if (sfxBuf) {
-        state.queue.push({ type: 'buffer', ogg: sfxBuf, label: `vitno_sfx:${cue.sfx}` });
-      }
-      if (cleanVoice) {
-        state.queue.push({ type: 'tts_dynamic', text: cleanVoice });
-      }
+      const timer = setTimeout(() => {
+        state.pendingTimers.delete(timer);
+        fireNow();
+      }, delay);
+      timer.unref();
+      state.pendingTimers.add(timer);
     }
 
-    void this.pumpQueue(guildId);
     return true;
   }
 
@@ -630,24 +663,28 @@ export class VoiceSfxManager {
     const promise = (async (): Promise<Buffer | null> => {
       try {
         let mp3: Buffer | null = null;
-        let lastErr: unknown = null;
-        for (let attempt = 1; attempt <= 3; attempt++) {
+        const now = Date.now();
+        if (now >= this.edgeCooldownUntil) {
           try {
             mp3 = await fetchEdgeNeuralTtsMp3(chunk, {
               voice: 'vi-VN-NamMinhNeural',
               rate: '+5%',
-              timeoutMs: 6500,
+              timeoutMs: 2500,
             });
-            break;
-          } catch (edgeErr) {
-            lastErr = edgeErr;
-            if (attempt < 3) {
-              await new Promise((r) => setTimeout(r, attempt * 300));
+            this.edgeFailCount = 0;
+          } catch {
+            this.edgeFailCount += 1;
+            if (this.edgeFailCount >= 2) {
+              // Skip broken Edge WSS for 10 minutes so Google TTS responds in ~150ms immediately!
+              this.edgeCooldownUntil = Date.now() + 10 * 60_000;
             }
           }
         }
         if (!mp3) {
-          throw lastErr instanceof Error ? lastErr : new Error(String(lastErr ?? 'Edge Neural TTS failed'));
+          mp3 = await fetchGoogleTranslateTtsMp3(chunk, {
+            lang: 'vi',
+            timeoutMs: 4500,
+          });
         }
         const ogg = await transcodeMp3ToOggOpus(mp3);
         if (this.ttsOggCache.size >= TTS_CACHE_MAX) {
@@ -660,7 +697,7 @@ export class VoiceSfxManager {
         return ogg;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        console.warn(`[voice-tts] Edge Neural failed after retries for "${chunk.slice(0, 40)}":`, msg);
+        console.warn(`[voice-tts] All TTS providers failed for "${chunk.slice(0, 40)}":`, msg);
         return null;
       } finally {
         this.inflightTts.delete(chunk);

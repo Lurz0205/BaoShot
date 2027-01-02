@@ -85,7 +85,7 @@ export function buildVitBoardPayload(
 
   if (state.phase === 'lobby') {
     const expStr = state.enableExpansion ? '**Bật** (23 lá)' : 'Tắt (13 lá cơ bản)';
-    const lcStr = state.enableLastChance ? '**Bật** (hết Dập Ngòi được quay 1/6 thoát nổ)' : 'Tắt';
+    const lcStr = state.enableLastChance ? '**Bật**' : 'Tắt';
     const penStr = state.enablePenalty ? '**Bật**' : 'Tắt';
     const bombsCount = Math.max(1, Math.max(2, state.players.length) - 1);
     const seatList = state.players
@@ -93,15 +93,12 @@ export function buildVitBoardPayload(
       .join('  ·  ');
 
     lines.push(
-      `### ${pxText('px_fire', '[VỊT NỔ]')} PHÒNG CHỜ VỊT NỔ (${state.players.length}/${state.maxPlayers} người · ${bombsCount} bom Vịt)`
+      `### ${pxText('px_fire', '[VỊT NỔ]')} PHÒNG CHỜ VỊT NỔ (${state.players.length}/${state.maxPlayers} người · ${bombsCount} bom)`
     );
     lines.push(
-      `Gói Mở Rộng: ${expStr}  ·  Cứu Nguy 1/6: ${lcStr}  ·  Hình Phạt: ${penStr}${voiceTag}`
+      `Mở Rộng: ${expStr}  ·  Cứu 1/6: ${lcStr}  ·  Phạt: ${penStr}${voiceTag}`
     );
     lines.push(seatList);
-    lines.push(
-      '-# **Ghi chú nhanh:** **Bài nền kem (`THƯỜNG`)** chỉ dùng ghép Đôi/Ba/Ngũ Sắc. **Bài nền tối** là bài Chức Năng. **Nín!** dùng để chặn hủy lá bài đối thủ vừa đánh trong 5 giây.'
-    );
     lines.push(formatNewestFeed(state.feed, 1));
   } else if (state.phase === 'finished') {
     const winner = state.players[state.winnerSeat ?? 0] ?? state.players[0];
@@ -431,7 +428,7 @@ export function buildVitPrivateHandPayload(
   if (isMyTurn && playableIds.length > 0) {
     const playMenu = new StringSelectMenuBuilder()
       .setCustomId(buildVitId('play_card', state.matchId))
-      .setPlaceholder('Chọn lá bài muốn đánh ngay...')
+      .setPlaceholder('Chọn Bài Chức Năng để đánh...')
       .addOptions(
         playableIds.slice(0, 25).map((id) => {
           const meta = VIT_CARD_CATALOG[id];
@@ -445,7 +442,7 @@ export function buildVitPrivateHandPayload(
     components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(playMenu));
   }
 
-  // Separate Action/Defense cards vs Normal Combo cards clearly in text too!
+  // Crisp 2-line separation: Action/Defense vs Normal cards (ZERO combo wall of text!)
   const actionList: string[] = [];
   const normalList: string[] = [];
   for (const [id, qty] of counts.entries()) {
@@ -458,30 +455,22 @@ export function buildVitPrivateHandPayload(
     }
   }
 
-  const passiveNotes: string[] = [];
-  if (player.hand.includes('chong_giap_vit')) {
-    passiveNotes.push('Đang giữ **Chồng Giáp Vịt** (có thể ôm bí mật 1 lá Vịt Nổ không nổ).');
-  }
+  const statusNotes: string[] = [];
   if (player.hand.includes('vit_no')) {
-    passiveNotes.push('Đang ôm bí mật **Vịt Nổ** trên tay nhờ Chồng Giáp Vịt — giữ chặt Chồng Giáp Vịt!');
+    statusNotes.push('Đang giữ bí mật **Vịt Nổ** nhờ Chồng Giáp Vịt.');
   }
   if (player.taxedBySeat !== undefined) {
-    passiveNotes.push(
-      `Đang bị **Đóng Thuế** bởi **${state.players[player.taxedBySeat]?.name ?? '?'}** (lá rút an toàn tới sẽ nộp thẳng).`
+    statusNotes.push(
+      `Đang bị **Đóng Thuế** bởi **${state.players[player.taxedBySeat]?.name ?? '?'}**.`
     );
   }
 
   return {
     content: [
-      `### BÀI RIÊNG CỦA ${player.name.toUpperCase()} (${player.hand.length} lá — chỉ mình bạn thấy)`,
-      actionList.length > 0 ? `• **Bài Chức Năng / Phòng Thủ (Nền Tối):** ${actionList.join(' · ')}` : null,
-      normalList.length > 0
-        ? `• **Bài Thường Ghép Combo (Nền Kem):** ${normalList.join(' · ')}`
-        : null,
-      ...passiveNotes.map((n) => `-# ${n}`),
-      isMyTurn
-        ? '-# Đang tới lượt bạn! Chọn bài Chức Năng ở menu dưới, bấm Ghép Combo cho Bài Thường, hoặc bấm Rút Bài.'
-        : '-# Chỉ mình bạn thấy tin nhắn này ngay trong kênh chat.',
+      `### BÀI CỦA ${player.name.toUpperCase()} (${player.hand.length} lá)`,
+      actionList.length > 0 ? `**Chức Năng:** ${actionList.join(' · ')}` : null,
+      normalList.length > 0 ? `**Bài Thường:** ${normalList.join(' · ')}` : null,
+      ...statusNotes.map((n) => `-# ${n}`),
     ]
       .filter(Boolean)
       .join('\n'),
@@ -716,18 +705,19 @@ export function buildVitComboMenuPayload(
   if (options.length === 0) {
     return {
       content:
-        'Bạn chưa đủ điều kiện ghép Combo nào (cần 2 lá giống nhau để cướp mù, 3 lá giống nhau để gọi tên, hoặc 5 lá khác loại khi chồng bỏ có bài).',
+        '**Chưa đủ bài ghép Combo.**\n-# Luật Combo: **Đôi** (2 lá giống nhau) cướp mù 1 lá · **Ba** (3 lá giống nhau) gọi tên đòi lá · **Ngũ Sắc** (5 lá khác loại) nhặt 1 lá từ chồng bỏ.',
       components: [],
     };
   }
 
   const menu = new StringSelectMenuBuilder()
     .setCustomId(buildVitId('combo_pick', state.matchId))
-    .setPlaceholder('Chọn kiểu Combo muốn tung...')
+    .setPlaceholder('Chọn Combo muốn tung...')
     .addOptions(options.slice(0, 25));
 
   return {
-    content: '**Ghép Combo Vịt Nổ:** Chọn bộ bài bạn muốn kích hoạt:',
+    content:
+      '**Ghép Combo:** Chọn bộ bài muốn đánh\n-# **Đôi:** cướp mù 1 lá · **Ba:** gọi tên đòi lá · **Ngũ Sắc:** nhặt chồng bỏ.',
     components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)],
   };
 }
@@ -755,35 +745,33 @@ export function buildVitPrivateIntelPayload(intel: VitPrivateIntel): {
 }
 
 export function buildVitRulesEmbed(): EmbedBuilder {
-  const baseLines = (Object.values(VIT_CARD_CATALOG) as Array<
-    (typeof VIT_CARD_CATALOG)[VitCardId]
-  >)
-    .filter((c) => !c.expansion)
+  const all = Object.values(VIT_CARD_CATALOG) as Array<(typeof VIT_CARD_CATALOG)[VitCardId]>;
+  const normalNames = all
+    .filter((c) => c.category === 'combo')
+    .map((c) => c.name)
+    .join(', ');
+  const baseActionLines = all
+    .filter((c) => !c.expansion && c.category !== 'combo')
     .map((c) => `• **${c.name}** — ${c.description}`);
-
-  const expLines = (Object.values(VIT_CARD_CATALOG) as Array<
-    (typeof VIT_CARD_CATALOG)[VitCardId]
-  >)
+  const expActionLines = all
     .filter((c) => c.expansion)
     .map((c) => `• **${c.name}** — ${c.description}`);
 
   return new EmbedBuilder()
     .setColor(0xffd43e)
-    .setTitle('HƯỚNG DẪN CHƠI VỊT NỔ — SÒNG BAOSHOT')
+    .setTitle('LUẬT CHƠI VỊT NỔ — BAOSHOT')
     .setDescription(
       [
-        'Chơi 2–6 người (hoặc thêm Vịt Máy). Đến lượt bạn có thể đánh bao nhiêu lá tùy thích, rồi **Rút 1 Lá** để kết thúc lượt. Ai bốc trúng **Vịt Nổ** mà không đỡ được sẽ nổ và bị loại — người sống sót cuối cùng vô địch!',
+        'Chơi 2–6 người. Đến lượt có thể đánh bài rồi **Rút 1 Lá** để kết thúc lượt. Bốc trúng **Vịt Nổ** mà hết **Dập Ngòi** là thua — sống cuối cùng thắng!',
         '',
-        '**1. Combo & Gia vị đặc biệt:**',
-        '• **Cửa sổ 5 giây Nín!:** Khi ai đánh lá hành động hoặc Combo, cả bàn có 5 giây bấm nút **NÍN!** để chặn đứng (chặn chồng được: lẻ = chặn, chẵn = tiếp tục).',
-        '• **Combo Đôi / Ba / Ngũ Sắc:** 2 lá giống nhau = cướp mù 1 lá; 3 lá giống nhau = gọi tên lá bắt đối thủ nộp; 5 lá khác loại = nhặt 1 lá tùy chọn từ chồng bài bỏ.',
-        '• **Bóp Cò Liều Mạng (tùy chọn ở sảnh):** Hết Dập Ngòi khi dính Vịt Nổ được bấm quay ổ súng 6 viên — tỷ lệ **1/6 thoát nổ thần kỳ**, trượt là nổ + nhận hình phạt!',
+        `**Bài Thường (nền kem — chỉ dùng trong mục Ghép Combo):** ${normalNames}`,
+        '-# Trong mục **Ghép Combo**: Đôi = cướp mù 1 lá · Ba = gọi tên đòi lá · 5 lá khác loại = nhặt chồng bỏ.',
         '',
-        '**2. Bộ bài Cơ Bản (13 lá):**',
-        ...baseLines,
+        '**Bài Chức Năng & Bom (Cơ Bản):**',
+        ...baseActionLines,
         '',
-        '**3. Gói Mở Rộng (10 lá — bật/tắt ở sảnh):**',
-        ...expLines,
+        '**Gói Mở Rộng (bật/tắt ở sảnh):**',
+        ...expActionLines,
       ].join('\n')
     );
 }

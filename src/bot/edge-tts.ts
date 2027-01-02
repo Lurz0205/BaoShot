@@ -441,3 +441,45 @@ export async function fetchEdgeNeuralTtsMp3(
 
   return attempt(true);
 }
+
+/**
+ * Rock-solid free Vietnamese MP3 TTS fallback via Google Translate (`client=tw-ob`),
+ * used automatically whenever Microsoft Edge WSS drops or blocks connections.
+ */
+export async function fetchGoogleTranslateTtsMp3(
+  text: string,
+  opts: { lang?: string; timeoutMs?: number } = {}
+): Promise<Buffer> {
+  const lang = opts.lang ?? 'vi';
+  const timeoutMs = opts.timeoutMs ?? 4500;
+  const cleaned = text.trim().slice(0, 190);
+  if (!cleaned) {
+    throw new Error('Google TTS empty text');
+  }
+
+  const url = `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(lang)}&q=${encodeURIComponent(cleaned)}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  timer.unref();
+
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
+        Referer: 'https://translate.google.com/',
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`Google TTS HTTP ${res.status}`);
+    }
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length < 256) {
+      throw new Error('Google TTS returned empty audio');
+    }
+    return buf;
+  } finally {
+    clearTimeout(timer);
+  }
+}

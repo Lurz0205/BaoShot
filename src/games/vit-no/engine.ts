@@ -806,6 +806,7 @@ export function drawCardFromDeck(
   return {
     ok: true,
     state,
+    publicVoiceText: `${player.name} rút bài an toàn, tới lượt ${nextPlayer.name}.`,
     sfx: 'draw_safe',
   };
 }
@@ -1429,14 +1430,18 @@ export function resolveNinWindow(
         `${actor.name} đánh Lượn — bỏ qua 1 lượt rút. Tới lượt ${next.name}.`
       );
       state.lastVisual = {
-        kind: 'play_card',
+        kind: 'idle',
         actorSeat: actor.seat,
         cardId: 'luon',
         subtitle: `${actor.name} LƯỢN · TỚI ${next.name}`,
         seq: state.lastVisual.seq + 1,
       };
       state.updatedAt = Date.now();
-      return { ok: true, state, sfx: 'play_card' };
+      return {
+        ok: true,
+        state,
+        publicVoiceText: `${actor.name} đánh Lượn, tới lượt ${next.name}.`,
+      };
     }
 
     case 'chay_sap_mat': {
@@ -1447,14 +1452,18 @@ export function resolveNinWindow(
         `${actor.name} Chạy Sấp Mặt — né sạch mọi lượt cộng dồn! Tới lượt ${next.name}.`
       );
       state.lastVisual = {
-        kind: 'play_card',
+        kind: 'idle',
         actorSeat: actor.seat,
         cardId: 'chay_sap_mat',
         subtitle: `${actor.name} CHẠY SẤP MẶT!`,
         seq: state.lastVisual.seq + 1,
       };
       state.updatedAt = Date.now();
-      return { ok: true, state, sfx: 'play_card' };
+      return {
+        ok: true,
+        state,
+        publicVoiceText: `${actor.name} Chạy Sấp Mặt né sạch lượt cộng dồn, tới lượt ${next.name}.`,
+      };
     }
 
     case 'dao_chieu': {
@@ -1470,14 +1479,18 @@ export function resolveNinWindow(
         `${actor.name} dùng Đảo Chiều (${dirLabel}). Tới lượt ${next.name}.`
       );
       state.lastVisual = {
-        kind: 'play_card',
+        kind: 'idle',
         actorSeat: actor.seat,
         cardId: 'dao_chieu',
         subtitle: `ĐẢO CHIỀU · TỚI ${next.name}`,
         seq: state.lastVisual.seq + 1,
       };
       state.updatedAt = Date.now();
-      return { ok: true, state, sfx: 'play_card' };
+      return {
+        ok: true,
+        state,
+        publicVoiceText: `${actor.name} Đảo Chiều, tới lượt ${next.name}.`,
+      };
     }
 
     case 'di_don': {
@@ -1490,7 +1503,7 @@ export function resolveNinWindow(
         `${actor.name} Dí Đòn x2! ${victim.name} phải gánh ${stacked} lượt liên tiếp!`
       );
       state.lastVisual = {
-        kind: 'play_card',
+        kind: 'idle',
         actorSeat: actor.seat,
         targetSeat: victim.seat,
         cardId: 'di_don',
@@ -1498,7 +1511,11 @@ export function resolveNinWindow(
         seq: state.lastVisual.seq + 1,
       };
       state.updatedAt = Date.now();
-      return { ok: true, state, sfx: 'play_card' };
+      return {
+        ok: true,
+        state,
+        publicVoiceText: `${actor.name} Dí Đòn, ${victim.name} phải gánh ${stacked} lượt liên tiếp.`,
+      };
     }
 
     case 'chi_dich_danh': {
@@ -1512,7 +1529,7 @@ export function resolveNinWindow(
         `${actor.name} Chỉ Đích Danh x2 thẳng mặt ${victim.name}! Gánh ${stacked} lượt liên tiếp!`
       );
       state.lastVisual = {
-        kind: 'play_card',
+        kind: 'idle',
         actorSeat: actor.seat,
         targetSeat,
         cardId: 'chi_dich_danh',
@@ -1520,7 +1537,11 @@ export function resolveNinWindow(
         seq: state.lastVisual.seq + 1,
       };
       state.updatedAt = Date.now();
-      return { ok: true, state, sfx: 'play_card' };
+      return {
+        ok: true,
+        state,
+        publicVoiceText: `${actor.name} Chỉ Đích Danh ${victim.name} gánh ${stacked} lượt.`,
+      };
     }
 
     case 'moc_day': {
@@ -1531,14 +1552,18 @@ export function resolveNinWindow(
       state.deck = shuffle(state.deck, rng);
       state.feed = pushFeed(state.feed, `${actor.name} đã Xào Tung cả xấp bài rút! Vẫn là lượt của ${actor.name}.`);
       state.lastVisual = {
-        kind: 'play_card',
+        kind: 'idle',
         actorSeat: actor.seat,
         cardId: 'xao_tung',
         subtitle: `${actor.name} XÀO TUNG XẤP RÚT!`,
         seq: state.lastVisual.seq + 1,
       };
       state.updatedAt = Date.now();
-      return { ok: true, state, sfx: 'play_card' };
+      return {
+        ok: true,
+        state,
+        publicVoiceText: `${actor.name} đã Xào Tung xấp bài rút.`,
+      };
     }
 
     case 'doi_dinh_day': {
@@ -1549,21 +1574,25 @@ export function resolveNinWindow(
       }
       state.feed = pushFeed(state.feed, `${actor.name} đã Đổi Đỉnh Đáy xấp rút! Vẫn là lượt của ${actor.name}.`);
       state.lastVisual = {
-        kind: 'play_card',
+        kind: 'idle',
         actorSeat: actor.seat,
         cardId: 'doi_dinh_day',
         subtitle: 'ĐÃ ĐỔI LÁ ĐỈNH VÀ LÁ ĐÁY!',
         seq: state.lastVisual.seq + 1,
       };
       state.updatedAt = Date.now();
-      return { ok: true, state, sfx: 'play_card' };
+      return {
+        ok: true,
+        state,
+        publicVoiceText: `${actor.name} đã đổi lá đỉnh và lá đáy.`,
+      };
     }
 
     case 'soi_3_la': {
       const top3 = state.deck.slice(0, 3);
       state.feed = pushFeed(state.feed, `${actor.name} đã Soi 3 Lá trên đỉnh xấp rút.`);
       state.lastVisual = {
-        kind: 'play_card',
+        kind: 'idle',
         actorSeat: actor.seat,
         cardId: 'soi_3_la',
         subtitle: `${actor.name} ĐÃ SOI 3 LÁ ĐỈNH`,
@@ -1585,7 +1614,7 @@ export function resolveNinWindow(
               : 'Xấp rút đã cạn!',
           cards: top3,
         },
-        sfx: 'play_card',
+        publicVoiceText: `${actor.name} đã soi ba lá trên đỉnh.`,
       };
     }
 
@@ -1599,8 +1628,19 @@ export function resolveNinWindow(
           for (let i = 0; i < reordered.length; i++) state.deck[i] = reordered[i];
         }
         state.feed = pushFeed(state.feed, `${actor.name} đã xem và Xếp 3 Lá trên đỉnh xấp.`);
+        state.lastVisual = {
+          kind: 'idle',
+          actorSeat: actor.seat,
+          cardId: 'xep_3_la',
+          subtitle: `${actor.name} ĐÃ XẾP 3 LÁ ĐỈNH`,
+          seq: state.lastVisual.seq + 1,
+        };
         state.updatedAt = Date.now();
-        return { ok: true, state, sfx: 'play_card' };
+        return {
+          ok: true,
+          state,
+          publicVoiceText: `${actor.name} đã sắp xếp lại ba lá đỉnh.`,
+        };
       }
 
       state.pendingAlter = {
@@ -1609,7 +1649,7 @@ export function resolveNinWindow(
       };
       state.feed = pushFeed(state.feed, `${actor.name} đang bí mật Xếp 3 Lá trên đỉnh xấp...`);
       state.lastVisual = {
-        kind: 'play_card',
+        kind: 'idle',
         actorSeat: actor.seat,
         cardId: 'xep_3_la',
         subtitle: `${actor.name} ĐANG XẾP 3 LÁ ĐỈNH...`,
@@ -1628,7 +1668,7 @@ export function resolveNinWindow(
             '\nBấm nút **Xếp 3 Lá** trên bàn để chọn thứ tự mới (hoặc giữ nguyên).',
           cards: top3,
         },
-        sfx: 'play_card',
+        publicVoiceText: `${actor.name} đang xếp lại ba lá đỉnh.`,
       };
     }
 
@@ -1655,7 +1695,7 @@ export function resolveNinWindow(
         `${actor.name} Xin Đểu ${target.name}! Đang chờ ${target.name} bấm nút Nộp 1 Lá...`
       );
       state.lastVisual = {
-        kind: 'play_card',
+        kind: 'idle',
         actorSeat: actor.seat,
         targetSeat,
         cardId: 'xin_deu',
@@ -1663,7 +1703,11 @@ export function resolveNinWindow(
         seq: state.lastVisual.seq + 1,
       };
       state.updatedAt = Date.now();
-      return { ok: true, state, sfx: 'play_card' };
+      return {
+        ok: true,
+        state,
+        publicVoiceText: `${actor.name} Xin Đểu ${target.name} một lá bài.`,
+      };
     }
 
     case 'dong_thue': {
@@ -1675,7 +1719,7 @@ export function resolveNinWindow(
         `${actor.name} dán tem Đóng Thuế lên ${target.name}! Lần rút an toàn tới ${target.name} phải nộp thẳng lá bài đó cho ${actor.name}.`
       );
       state.lastVisual = {
-        kind: 'play_card',
+        kind: 'idle',
         actorSeat: actor.seat,
         targetSeat,
         cardId: 'dong_thue',
@@ -1683,7 +1727,11 @@ export function resolveNinWindow(
         seq: state.lastVisual.seq + 1,
       };
       state.updatedAt = Date.now();
-      return { ok: true, state, sfx: 'play_card' };
+      return {
+        ok: true,
+        state,
+        publicVoiceText: `${actor.name} gài Đóng Thuế lên ${target.name}.`,
+      };
     }
 
     case 'mu_tam_thoi': {
@@ -1695,7 +1743,7 @@ export function resolveNinWindow(
         `${actor.name} bịt mắt ${target.name} bằng Mù Tạm Thời! Toàn bộ bài trên tay bị che cho tới khi rút bài an toàn.`
       );
       state.lastVisual = {
-        kind: 'play_card',
+        kind: 'idle',
         actorSeat: actor.seat,
         targetSeat,
         cardId: 'mu_tam_thoi',
@@ -1703,7 +1751,11 @@ export function resolveNinWindow(
         seq: state.lastVisual.seq + 1,
       };
       state.updatedAt = Date.now();
-      return { ok: true, state, sfx: 'play_card' };
+      return {
+        ok: true,
+        state,
+        publicVoiceText: `${actor.name} bịt mắt ${target.name} bằng Mù Tạm Thời.`,
+      };
     }
 
     default:

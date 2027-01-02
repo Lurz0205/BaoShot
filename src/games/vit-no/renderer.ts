@@ -44,6 +44,8 @@ export interface RenderedVitMedia {
   width: number;
   height: number;
   durationMs: number;
+  /** Exact ms offset from GIF frame 0 to the visual impact frame for SFX sync */
+  sfxSyncOffsetMs: number;
 }
 
 function getSharedAvatar(avatarSprites: SpriteLibrary, spriteKey: string) {
@@ -426,6 +428,7 @@ function renderDealGif(
     width: NATIVE_W * OUTPUT_SCALE,
     height: NATIVE_H * OUTPUT_SCALE,
     durationMs: 1585,
+    sfxSyncOffsetMs: 0,
   };
 }
 
@@ -500,6 +503,7 @@ function renderPlayCardGif(
     width: NATIVE_W * OUTPUT_SCALE,
     height: NATIVE_H * OUTPUT_SCALE,
     durationMs: 1115,
+    sfxSyncOffsetMs: 180,
   };
 }
 
@@ -575,6 +579,7 @@ function renderLobbyGif(
     width: NATIVE_W * OUTPUT_SCALE,
     height: NATIVE_H * OUTPUT_SCALE,
     durationMs: 1200,
+    sfxSyncOffsetMs: 0,
   };
 }
 
@@ -620,6 +625,7 @@ function renderDrawSafeGif(
     width: NATIVE_W * OUTPUT_SCALE,
     height: NATIVE_H * OUTPUT_SCALE,
     durationMs: 900,
+    sfxSyncOffsetMs: 80,
   };
 }
 
@@ -671,6 +677,7 @@ function renderBoomGif(
     width: NATIVE_W * OUTPUT_SCALE,
     height: NATIVE_H * OUTPUT_SCALE,
     durationMs: 1190,
+    sfxSyncOffsetMs: 340,
   };
 }
 
@@ -714,6 +721,7 @@ function renderDefuseGif(
     width: NATIVE_W * OUTPUT_SCALE,
     height: NATIVE_H * OUTPUT_SCALE,
     durationMs: 1020,
+    sfxSyncOffsetMs: 425,
   };
 }
 
@@ -752,6 +760,7 @@ function renderNinFlashGif(
     width: NATIVE_W * OUTPUT_SCALE,
     height: NATIVE_H * OUTPUT_SCALE,
     durationMs: 850,
+    sfxSyncOffsetMs: 0,
   };
 }
 
@@ -803,6 +812,7 @@ function renderLastChanceGif(
     width: NATIVE_W * OUTPUT_SCALE,
     height: NATIVE_H * OUTPUT_SCALE,
     durationMs: 1280,
+    sfxSyncOffsetMs: 800,
   };
 }
 
@@ -850,6 +860,7 @@ function renderVictoryGif(
     width: NATIVE_W * OUTPUT_SCALE,
     height: NATIVE_H * OUTPUT_SCALE,
     durationMs: 1200,
+    sfxSyncOffsetMs: 0,
   };
 }
 
@@ -903,6 +914,7 @@ export function renderVitNoBoard(
     width: NATIVE_W * OUTPUT_SCALE,
     height: NATIVE_H * OUTPUT_SCALE,
     durationMs: 0,
+    sfxSyncOffsetMs: 0,
   };
 }
 
@@ -993,6 +1005,7 @@ export function renderVitHandStripPng(
     width: out.width,
     height: out.height,
     durationMs: 0,
+    sfxSyncOffsetMs: 0,
   };
 }
 
@@ -1028,5 +1041,6 @@ export function renderVitCardsPreviewPng(cards: VitCardId[], heading: string): R
     width: out.width,
     height: out.height,
     durationMs: 0,
+    sfxSyncOffsetMs: 0,
   };
 }
