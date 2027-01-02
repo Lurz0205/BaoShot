@@ -326,7 +326,7 @@ export function buildBoardPayloadWithMeta(
       .join('  ·  ');
     lines.push(seatSummary);
     lines.push(
-      `-# ${pxText('px_alert', '[MẸO]')} Đã có hồ sơ thì bấm **Sẵn Sàng** để vào ngay; chưa có sẽ mở bảng tạo hồ sơ (tên + 16 ảnh). Sửa bằng **Hồ Sơ** hoặc \`/coquay hoso\`. Nhớ bật **Tự động phát ảnh GIF** trong **Cài đặt Discord → Trợ năng**.`
+      `-# Bật **Tự động phát ảnh GIF** trong Cài đặt Discord → Trợ năng để xem hoạt ảnh mượt hơn.`
     );
   } else if (state.phase === 'round_intermission') {
     const readyCount = getReadyCount(state);
@@ -814,12 +814,7 @@ export function buildPrivateIntelPayload(intel: PrivateIntel): {
   const embed = new EmbedBuilder()
     .setColor(color)
     .setTitle(intel.title)
-    .setDescription(
-      [
-        `${shellBadge} **${intel.summary}**`,
-        '-# Đây là tin nhắn riêng nên chỉ mình bạn nhìn thấy, người khác trên bàn sẽ không biết.',
-      ].join('\n')
-    )
+    .setDescription(`${shellBadge} **${intel.summary}**`)
     .setImage(`attachment://${media.filename}`);
 
   return {

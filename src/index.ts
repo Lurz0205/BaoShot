@@ -26,38 +26,36 @@ function buildPlayHubPayload() {
     .setTitle('SẢNH SÒNG NGẦM BAOSHOT')
     .setDescription(
       [
-        'Chào mừng bạn vào sảnh tổng hợp **BaoShot** — chọn trò chơi bên dưới để mở bàn ngay trong kênh này:',
+        'Chọn trò chơi bên dưới để mở bàn ngay trong kênh này:',
         '',
-        '• **Vịt Nổ (2–6 người + Bot Vịt):** Đấu trí rút bài, 23 lá bài bản gốc + Gói Mở Rộng, chặn chồng **Nín! 5 giây** và **Bóp Cò Liều Mạng 1/6**.',
-        '• **Cò Quay Shotgun (1–4 người):** Đấu súng shotgun sinh tử, 10 món đồ chiến thuật, xếp hạng 8 bậc.',
-        '',
-        '_Mẹo: Vào sẵn kênh thoại trước khi bấm mở bàn để tự động bật âm thanh & giọng đọc!_',
+        '• **Vịt Nổ:** Rút bài đấu trí, dùng bài chức năng, chặn **Nín!** và **Bóp Cò Liều Mạng**.',
+        '• **Cò Quay Shotgun:** Đấu súng sinh tử, dùng đồ chiến thuật và leo bảng xếp hạng.',
       ].join('\n')
     );
 
   const rowGames = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId('hub:vitno')
-      .setLabel('Chơi Vịt Nổ (2-6P)')
+      .setLabel('Chơi Vịt Nổ')
       .setStyle(ButtonStyle.Danger),
     new ButtonBuilder()
       .setCustomId('hub:coquay_solo')
-      .setLabel('Cò Quay Solo')
+      .setLabel('Cò Quay Đấu Máy')
       .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId('hub:coquay_pvp')
-      .setLabel('Cò Quay PvP')
+      .setLabel('Cò Quay Đấu Đôi')
       .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId('hub:coquay_multi')
-      .setLabel('Cò Quay Multi')
+      .setLabel('Cò Quay Nhiều Người')
       .setStyle(ButtonStyle.Primary)
   );
 
   const rowMeta = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId('hub:profile')
-      .setLabel('Hồ Sơ & 16 Avatar')
+      .setLabel('Hồ Sơ')
       .setStyle(ButtonStyle.Success),
     new ButtonBuilder()
       .setCustomId('hub:bxh')

@@ -17,7 +17,7 @@ import {
   submitAlterOrder,
   submitFavorCard,
 } from './engine';
-import { renderVitNoBoard } from './renderer';
+import { renderVitNoBoard, renderVitNoPersonalBoards } from './renderer';
 import type { VitCardId, VitNoState } from './types';
 
 function makeStartedMatch(opts?: {
@@ -321,13 +321,14 @@ test('Vịt Nổ renders 7.2s 20fps first_turn roulette and 20fps unique animati
   assert.ok((firstTurn.frameCount ?? 0) >= 140, `Expected >= 140 frames, got ${firstTurn.frameCount}`);
   assert.equal(firstTurn.buffer.subarray(0, 6).toString('ascii'), 'GIF89a');
 
-  // Stage 2: 20fps Deal Cards GIF
+  // Stage 2: 5.0s 20fps Deal Cards GIF
   buildDealIntroResult(state);
   const deal = renderVitNoBoard(state);
   assert.equal(deal.fps, 20);
+  assert.ok(deal.durationMs >= 5000, `Expected deal >= 5000ms, got ${deal.durationMs}`);
   assert.equal(deal.buffer.subarray(0, 6).toString('ascii'), 'GIF89a');
 
-  // Verify every single playable card & all 3 combos render cleanly at 20fps!
+  // Verify every single playable card & all 3 combos render cleanly at 20fps and >= 5.0s!
   const cardsToCheck: Array<{ cardId: VitCardId; qty?: number }> = [
     { cardId: 'luon' },
     { cardId: 'di_don' },
@@ -360,15 +361,65 @@ test('Vịt Nổ renders 7.2s 20fps first_turn roulette and 20fps unique animati
     const media = renderVitNoBoard(state);
     assert.equal(media.isAnimated, true, `${item.cardId} must be animated`);
     assert.equal(media.fps, 20, `${item.cardId} must be 20fps`);
+    assert.ok(media.durationMs >= 5000, `${item.cardId} expected >= 5000ms, got ${media.durationMs}`);
     assert.equal(media.buffer.subarray(0, 6).toString('ascii'), 'GIF89a');
   }
 
-  // Verify core event GIFs are 20fps too
+  // Verify core event GIFs are 20fps and >= 5.0s too
   for (const kind of ['draw_safe', 'boom', 'nuke_boom', 'defuse', 'nin_flash', 'last_chance_win'] as const) {
     state.lastVisual = { kind, actorSeat: 0, seq: state.lastVisual.seq + 1 };
     const media = renderVitNoBoard(state);
     assert.equal(media.fps, 20, `${kind} must be 20fps`);
+    assert.ok(media.durationMs >= 5000, `${kind} expected >= 5000ms, got ${media.durationMs}`);
     assert.equal(media.buffer.subarray(0, 6).toString('ascii'), 'GIF89a');
+  }
+});
+
+test('renderVitNoPersonalBoards renders shared-tail personalized 20fps GIFs & static PNGs per player', () => {
+  const state = makeStartedMatch({ players: 4, enableExpansion: true });
+  state.players[0].hand = ['dap_ngoi', 'nin', 'soi_3_la', 'tra_da', 'tra_da'];
+  state.players[1].hand = ['di_don', 'luon', 'dep_to_ong', 'chao_gang', 'phao_dap', 'xao_tung'];
+  state.players[2].hand = ['chong_giap_vit', 'vit_no', 'moc_day'];
+  state.players[3].hand = ['xin_deu', 'dao_chieu'];
+  state.players[3].blinded = true;
+  state.lastVisual = {
+    kind: 'play_card',
+    actorSeat: 0,
+    targetSeat: 1,
+    cardId: 'di_don',
+    seq: state.lastVisual.seq + 1,
+  };
+
+  const peekBySeat = new Map<number, VitCardId[]>([[0, ['vit_no', 'dap_ngoi', 'tra_da']]]);
+  const gifMap = renderVitNoPersonalBoards(state, [0, 1, 2, 3], { peekBySeat });
+  assert.equal(gifMap.size, 4);
+
+  const hashes = new Set<string>();
+  for (const seat of [0, 1, 2, 3]) {
+    const m = gifMap.get(seat)!;
+    assert.equal(m.isAnimated, true);
+    assert.equal(m.fps, 20);
+    assert.ok(m.durationMs >= 5000);
+    assert.equal(m.width, 640);
+    assert.ok(m.height > 400, `Expected unified height > 400 for seat ${seat}, got ${m.height}`);
+    assert.equal(m.buffer.subarray(0, 6).toString('ascii'), 'GIF89a');
+    assert.equal(m.buffer[m.buffer.length - 1], 0x3b, 'GIF must end with 0x3B trailer');
+    hashes.add(m.buffer.toString('base64').slice(0, 200) + ':' + m.buffer.length);
+  }
+  // Every player must receive a distinct personalized image (different hand docks / peek strip)
+  assert.equal(hashes.size, 4);
+  // Seat 0 with embedded Soi 3 Lá strip must be taller than Seat 2 (3 cards, no peek)
+  assert.ok(gifMap.get(0)!.height > gifMap.get(2)!.height);
+
+  // Static unified PNGs must also render cleanly for all 4 players
+  const pngMap = renderVitNoPersonalBoards(state, [0, 1, 2, 3], { forceStatic: true, peekBySeat });
+  assert.equal(pngMap.size, 4);
+  for (const seat of [0, 1, 2, 3]) {
+    const m = pngMap.get(seat)!;
+    assert.equal(m.isAnimated, false);
+    assert.equal(m.width, 640);
+    assert.ok(m.height > 400);
+    assert.equal(m.buffer.subarray(1, 4).toString('ascii'), 'PNG');
   }
 });
 

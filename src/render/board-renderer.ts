@@ -2892,7 +2892,7 @@ export function renderPrivateIntelCard(intel: PrivateIntel): RenderedBoardMedia 
   surface.text(truncatePixelText(tip, 150, 1), 80, 64, COL_WHITE);
 
   surface.fillRect(4, h - 18, w - 8, 14, [15, 20, 28, 255]);
-  surface.text('TIN NHẮN RIÊNG - CHỈ MÌNH BẠN THẤY', w / 2, h - 14, COL_MUTED, {
+  surface.text('THÔNG TIN BÍ MẬT', w / 2, h - 14, COL_MUTED, {
     align: 'center',
   });
 

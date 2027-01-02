@@ -85,7 +85,7 @@ export function buildVitBoardPayload(
   const lines: string[] = [];
 
   if (state.phase === 'lobby') {
-    const expStr = state.enableExpansion ? '**Bật** (23 lá)' : 'Tắt (13 lá cơ bản)';
+    const expStr = state.enableExpansion ? '**Bật**' : 'Tắt';
     const lcStr = state.enableLastChance ? '**Bật**' : 'Tắt';
     const penStr = state.enablePenalty ? '**Bật**' : 'Tắt';
     const bombsCount = Math.max(1, Math.max(2, state.players.length) - 1);
@@ -94,7 +94,7 @@ export function buildVitBoardPayload(
       .join('  ·  ');
 
     lines.push(
-      `### ${pxText('px_fire', '[VỊT NỔ]')} PHÒNG CHỜ VỊT NỔ (${state.players.length}/${state.maxPlayers} người · ${bombsCount} bom)`
+      `### ${pxText('px_fire', '[VỊT NỔ]')} PHÒNG CHỜ VỊT NỔ (${state.players.length}/${state.maxPlayers} · ${bombsCount} bom)`
     );
     lines.push(
       `Mở Rộng: ${expStr}  ·  Cứu 1/6: ${lcStr}  ·  Phạt: ${penStr}${voiceTag}`
@@ -169,7 +169,7 @@ function buildVitBoardComponents(
     const row1 = new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()
         .setCustomId(buildVitId('join', state.matchId))
-        .setLabel('Tham Gia / Sẵn Sàng')
+        .setLabel('Tham Gia')
         .setStyle(ButtonStyle.Success)
         .setDisabled(state.players.length >= state.maxPlayers),
       new ButtonBuilder()
@@ -240,19 +240,15 @@ function buildVitBoardComponents(
       new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
           .setCustomId(buildVitId('nin', state.matchId))
-          .setLabel(
-            isBlocking
-              ? `Nín Chồng! (Đánh tiếp · Lần ${state.ninWindow.ninCount + 1})`
-              : `Chặn bằng lá NÍN! (10s · Bấm trước vẫn tính)`
-          )
+          .setLabel(isBlocking ? 'Nín Chồng!' : 'Chặn bằng lá NÍN!')
           .setStyle(ButtonStyle.Danger),
         new ButtonBuilder()
           .setCustomId(buildVitId('skip_nin', state.matchId))
-          .setLabel('Không chặn (Chạy ngay)')
+          .setLabel('Bỏ Qua')
           .setStyle(ButtonStyle.Success),
         new ButtonBuilder()
           .setCustomId(buildVitId('hand', state.matchId))
-          .setLabel('Xem Bài Của Tôi')
+          .setLabel('Xem Bài')
           .setStyle(ButtonStyle.Primary)
       )
     );
@@ -373,7 +369,7 @@ function buildVitBoardComponents(
       new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
           .setCustomId(buildVitId('open_intel', state.matchId))
-          .setLabel('Xem Kết Quả Soi Bài (Chỉ Mình Bạn)')
+          .setLabel('Xem Kết Quả Soi Bài')
           .setStyle(ButtonStyle.Success)
       )
     );
@@ -382,9 +378,658 @@ function buildVitBoardComponents(
   return rows;
 }
 
+export type VitPersonalUiMode =
+  | { kind: 'main' }
+  | { kind: 'target'; cardId: VitCardId }
+  | { kind: 'combo_pick' }
+  | { kind: 'combo_pair_target'; cardId: VitCardId }
+  | { kind: 'combo_triple_target'; cardId: VitCardId }
+  | { kind: 'combo_triple_call'; cardId: VitCardId; targetSeat: number }
+  | { kind: 'combo_five_pick' };
+
+/**
+ * Lightweight public channel anchor shown WHILE a Vịt Nổ match is in progress.
+ * Zero GIF spam in public chat — every player plays on their own single unified personal screen!
+ */
+export function buildVitPublicAnchorPayload(
+  state: VitNoState,
+  opts?: {
+    audioMode?: VitAudioMode;
+    voiceChannelName?: string | null;
+  }
+): VitBoardPayload {
+  const audioMode: VitAudioMode = opts?.audioMode ?? 'off';
+  const voiceTag = opts?.voiceChannelName
+    ? `  ·  ${pxText('px_voice', '[THOẠI]')} ${opts.voiceChannelName} (${formatAudioLabel(audioMode)})`
+    : '';
+  const aliveCount = getAlivePlayers(state).length;
+  const active = state.players[state.currentTurn];
+  const prob = getBombDrawProbability(state);
+
+  const lines = [
+    `### ${pxText('px_fire', '[VỊT NỔ]')} SÒNG VỊT NỔ ĐANG DIỄN RA`,
+    `Còn **${aliveCount}/${state.players.length}** người sống  ·  Xấp **${prob.deckSize} lá** (**${prob.bombCount} bom** · **${prob.percent}%** nổ)  ·  Lượt: **${active?.name ?? '?'}**${voiceTag}`,
+    formatNewestFeed(state.feed, 1),
+  ];
+
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(buildVitId('reopen', state.matchId))
+      .setLabel('Mở Lại Bàn Chơi')
+      .setStyle(ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(buildVitId('cycle_audio', state.matchId))
+      .setLabel(formatAudioLabel(audioMode))
+      .setStyle(audioMode === 'off' ? ButtonStyle.Secondary : ButtonStyle.Primary),
+    new ButtonBuilder()
+      .setCustomId(buildVitId('close', state.matchId))
+      .setLabel('Đóng Bàn')
+      .setStyle(ButtonStyle.Danger)
+  );
+
+  return {
+    content: lines.join('\n'),
+    embeds: [],
+    files: [],
+    components: [row],
+    attachments: [],
+  };
+}
+
+function getAvailableComboOptions(
+  state: VitNoState,
+  seat: number
+): StringSelectMenuOptionBuilder[] {
+  const player = state.players[seat];
+  if (!player || player.blinded) return [];
+
+  const counts = new Map<VitCardId, number>();
+  for (const c of player.hand) {
+    if (c === 'vit_no' || c === 'vit_den') continue;
+    counts.set(c, (counts.get(c) ?? 0) + 1);
+  }
+
+  const options: StringSelectMenuOptionBuilder[] = [];
+  const aliveOppsWithCards = getAlivePlayers(state).filter(
+    (p) => p.seat !== seat && p.hand.length > 0
+  );
+
+  if (aliveOppsWithCards.length > 0) {
+    for (const [cid, qty] of counts.entries()) {
+      if (qty >= 2) {
+        options.push(
+          new StringSelectMenuOptionBuilder()
+            .setLabel(`Combo ĐÔI: 2× ${VIT_CARD_CATALOG[cid].name}`)
+            .setValue(`pair:${cid}`)
+            .setDescription('Cướp mù 1 lá ngẫu nhiên từ tay 1 đối thủ bạn chọn.')
+        );
+      }
+      if (qty >= 3) {
+        options.push(
+          new StringSelectMenuOptionBuilder()
+            .setLabel(`Combo BA: 3× ${VIT_CARD_CATALOG[cid].name}`)
+            .setValue(`triple:${cid}`)
+            .setDescription('Chọn đối thủ và gọi đích danh 1 lá bài bắt họ nộp ngay!')
+        );
+      }
+    }
+  }
+
+  const distinct = Array.from(counts.keys());
+  const salvageableDiscard = Array.from(
+    new Set(state.discardPile.filter((c) => c !== 'vit_no' && c !== 'vit_den'))
+  );
+  if (distinct.length >= 5 && salvageableDiscard.length > 0) {
+    options.push(
+      new StringSelectMenuOptionBuilder()
+        .setLabel('Combo NGŨ SẮC (5 lá khác loại)')
+        .setValue('five:auto')
+        .setDescription('Bỏ 5 lá khác loại để nhặt 1 lá tùy chọn từ chồng bài bỏ!')
+    );
+  }
+
+  return options.slice(0, 25);
+}
+
+/**
+ * Builds the SINGLE unified ephemeral screen for ONE player:
+ * Top = live 20fps Board (640×400), Bottom = that player's own Personal Hand (+ optional Soi 3 Lá strip),
+ * and directly below it = ALL action buttons & inline select menus (zero separate hand or popup messages!).
+ */
+export function buildVitPersonalScreenPayload(
+  state: VitNoState,
+  viewerSeat: number,
+  media: RenderedVitMedia,
+  opts?: {
+    audioMode?: VitAudioMode;
+    voiceChannelName?: string | null;
+    lockControls?: boolean;
+    privateNotices?: string[];
+    uiMode?: VitPersonalUiMode;
+    hasPeekStrip?: boolean;
+  }
+): VitBoardPayload {
+  const file = new AttachmentBuilder(media.buffer, { name: media.filename });
+  const audioMode: VitAudioMode = opts?.audioMode ?? 'off';
+  const lockControls = Boolean(opts?.lockControls);
+  const uiMode: VitPersonalUiMode = opts?.uiMode ?? { kind: 'main' };
+  const player = state.players[viewerSeat];
+  const active = state.players[state.currentTurn];
+  const voiceTag = opts?.voiceChannelName
+    ? `  ·  ${pxText('px_voice', '[THOẠI]')} ${opts.voiceChannelName} (${formatAudioLabel(audioMode)})`
+    : '';
+
+  const prob = getBombDrawProbability(state);
+  const dangerText = prob.topIsFaceUpVitDen
+    ? '**VỊT ĐEN LẬT NGỬA Ở ĐỈNH (100% NỔ!)**'
+    : `Xấp còn **${prob.deckSize} lá** (**${prob.bombCount} bom**) · Tỷ lệ nổ ngay: **${prob.percent}%**`;
+  const dirText = state.direction === 1 ? 'Chiều thuận' : 'Chiều ngược';
+  const stackText = state.turnsRemaining > 1 ? ` · **GÁNH ${state.turnsRemaining} LƯỢT!**` : '';
+  const isMyTurn =
+    state.phase === 'playing' &&
+    Boolean(player?.alive) &&
+    state.currentTurn === viewerSeat &&
+    !state.ninWindow &&
+    !state.pendingDefuse &&
+    !state.pendingLastChance &&
+    !state.pendingFavor &&
+    !state.pendingAlter;
+
+  const lines: string[] = [];
+
+  if (state.phase === 'finished') {
+    const winner = state.players[state.winnerSeat ?? 0] ?? state.players[0];
+    lines.push(`### ${pxText('px_crown', '[VÔ ĐỊCH]')} ${winner.name.toUpperCase()} THẮNG BÀN VỊT NỔ!`);
+    if (state.lastPenalty) {
+      lines.push(
+        `> ${pxText('px_wheel', '[HÌNH PHẠT]')} **${state.lastPenalty.victimName}** nhận phạt: **${state.lastPenalty.title}** — ${state.lastPenalty.detail}`
+      );
+    }
+    lines.push(formatNewestFeed(state.feed, 2));
+  } else if (state.lastVisual.kind === 'first_turn' && media.isAnimated) {
+    lines.push(
+      `### ${pxText('px_fire', '[VỊT NỔ]')} ĐANG QUAY NGẪU NHIÊN NGƯỜI ĐI LƯỢT ĐẦU TIÊN...`
+    );
+    lines.push(`Bàn **${state.players.length} người** · **${prob.bombCount} bom Vịt** trong xấp${voiceTag}`);
+    lines.push(formatNewestFeed(state.feed, 1));
+  } else {
+    const turnHeadline = isMyTurn
+      ? `TỚI LƯỢT BẠN (${player.name.toUpperCase()})!${stackText}`
+      : `LƯỢT CỦA ${active?.name.toUpperCase() ?? '?'}${stackText}`;
+    lines.push(`### ${pxText('px_fire', '[VỊT NỔ]')} ${turnHeadline}`);
+    lines.push(`${dangerText}  ·  ${dirText}${voiceTag}`);
+    lines.push(formatNewestFeed(state.feed, 2));
+  }
+
+  // Auto-expiring private notices (disappear automatically after 1–2 turns!)
+  if (opts?.privateNotices && opts.privateNotices.length > 0) {
+    for (const notice of opts.privateNotices.slice(-2)) {
+      lines.push(`> ${notice}`);
+    }
+  }
+
+  // Compact personal status hints (max 1 line)
+  if (state.phase === 'playing' && player) {
+    const hints: string[] = [];
+    if (!player.alive) {
+      hints.push('Bạn đã bị nổ — đang theo dõi trực tiếp phần còn lại của ván.');
+    } else {
+      if (player.blinded) {
+        hints.push('Đang bị MÙ TẠM THỜI: rút bài an toàn để hết mù hoặc đánh mù 1 lá.');
+      }
+      if (player.hand.includes('vit_no')) {
+        hints.push('Đang giữ bí mật Vịt Nổ nhờ Chồng Giáp Vịt.');
+      }
+      if (player.taxedBySeat !== undefined) {
+        hints.push(`Đang bị Đóng Thuế bởi ${state.players[player.taxedBySeat]?.name ?? '?'}.`);
+      }
+    }
+    if (hints.length > 0) {
+      lines.push(`-# ${hints.join(' · ')}`);
+    }
+  }
+
+  // === BUILD INLINE COMPONENTS FOR THIS SINGLE SCREEN ===
+  const rows: ActionRowBuilder<ButtonBuilder | StringSelectMenuBuilder>[] = [];
+  const audioBtn = () =>
+    new ButtonBuilder()
+      .setCustomId(buildVitId('cycle_audio', state.matchId))
+      .setLabel(formatAudioLabel(audioMode))
+      .setStyle(audioMode === 'off' ? ButtonStyle.Secondary : ButtonStyle.Primary);
+
+  if (state.phase === 'finished') {
+    rows.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(buildVitId('rematch', state.matchId))
+          .setLabel('Chơi Lại Ván Mới')
+          .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+          .setCustomId(buildVitId('close', state.matchId))
+          .setLabel('Đóng Bàn')
+          .setStyle(ButtonStyle.Secondary)
+      )
+    );
+  } else if (state.ninWindow) {
+    const isBlocking = state.ninWindow.ninCount % 2 === 1;
+    const ninOwned = player?.alive ? player.hand.filter((c) => c === 'nin').length : 0;
+    const ninLabel = isBlocking
+      ? `Nín Chồng! (${ninOwned})`
+      : `Chặn NÍN! (${ninOwned})`;
+    rows.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(buildVitId('nin', state.matchId))
+          .setLabel(ninLabel)
+          .setStyle(ButtonStyle.Danger)
+          .setDisabled(!player?.alive || ninOwned === 0),
+        new ButtonBuilder()
+          .setCustomId(buildVitId('skip_nin', state.matchId))
+          .setLabel('Bỏ Qua')
+          .setStyle(ButtonStyle.Success)
+          .setDisabled(!player?.alive),
+        audioBtn()
+      )
+    );
+  } else if (state.pendingLastChance) {
+    const victim = state.players[state.pendingLastChance.seat];
+    if (state.pendingLastChance.seat === viewerSeat) {
+      rows.push(
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(buildVitId('last_chance', state.matchId))
+            .setLabel('BÓP CÒ LIỀU MẠNG 1/6!')
+            .setStyle(ButtonStyle.Danger)
+            .setDisabled(lockControls),
+          audioBtn()
+        )
+      );
+    } else {
+      rows.push(
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(buildVitId('noop', state.matchId))
+            .setLabel(`Đang chờ ${victim?.name ?? '?'} bóp cò 1/6...`.slice(0, 80))
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(true),
+          audioBtn()
+        )
+      );
+    }
+  } else if (state.pendingDefuse) {
+    const actor = state.players[state.pendingDefuse.seat];
+    if (state.pendingDefuse.seat === viewerSeat && !lockControls) {
+      const isVitDen = state.pendingDefuse.kind === 'vit_den_first';
+      const bombName = isVitDen ? 'Vịt Đen Hạt Nhân (lật ngửa)' : 'Vịt Nổ';
+      const totalAfter = state.deck.length + 1;
+      lines.push(`> **Chọn bí mật vị trí nhét lại ${bombName} vào xấp rút (${totalAfter} lá):**`);
+      const menu = new StringSelectMenuBuilder()
+        .setCustomId(buildVitId('defuse_place', state.matchId))
+        .setPlaceholder(`Chọn vị trí nhét lại ${bombName}...`)
+        .addOptions(
+          new StringSelectMenuOptionBuilder()
+            .setLabel('Ngay trên đỉnh (#1)')
+            .setValue('top'),
+          new StringSelectMenuOptionBuilder()
+            .setLabel('Vị trí thứ 2 từ trên xuống')
+            .setValue('pos2'),
+          new StringSelectMenuOptionBuilder()
+            .setLabel('Vị trí thứ 3 từ trên xuống')
+            .setValue('pos3'),
+          new StringSelectMenuOptionBuilder()
+            .setLabel('Vị trí thứ 4 từ trên xuống')
+            .setValue('pos4'),
+          new StringSelectMenuOptionBuilder()
+            .setLabel('Giữa xấp bài rút')
+            .setValue('mid'),
+          new StringSelectMenuOptionBuilder()
+            .setLabel('Dưới đáy xấp bài rút')
+            .setValue('bottom'),
+          new StringSelectMenuOptionBuilder()
+            .setLabel('Ngẫu nhiên')
+            .setValue('random')
+        );
+      rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu));
+      rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(audioBtn()));
+    } else {
+      rows.push(
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(buildVitId('noop', state.matchId))
+            .setLabel(`Đang chờ ${actor?.name ?? '?'} giấu lá Vịt...`.slice(0, 80))
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(true),
+          audioBtn()
+        )
+      );
+    }
+  } else if (state.pendingFavor) {
+    const victim = state.players[state.pendingFavor.fromSeat];
+    const receiver = state.players[state.pendingFavor.toSeat];
+    if (state.pendingFavor.fromSeat === viewerSeat && !lockControls && victim && victim.hand.length > 0) {
+      lines.push(
+        `> **${receiver?.name ?? 'Đối thủ'} vừa Xin Đểu bạn!** Chọn 1 lá bên dưới để nộp:`
+      );
+      const counts = new Map<VitCardId, number>();
+      for (const cid of victim.hand) counts.set(cid, (counts.get(cid) ?? 0) + 1);
+      const grouped = Array.from(counts.entries()).sort((a, b) => {
+        const aNorm = VIT_CARD_CATALOG[a[0]].category === 'combo' ? 0 : 1;
+        const bNorm = VIT_CARD_CATALOG[b[0]].category === 'combo' ? 0 : 1;
+        if (aNorm !== bNorm) return aNorm - bNorm;
+        return VIT_CARD_CATALOG[a[0]].name.localeCompare(VIT_CARD_CATALOG[b[0]].name, 'vi');
+      });
+      const menu = new StringSelectMenuBuilder()
+        .setCustomId(buildVitId('favor_give', state.matchId))
+        .setPlaceholder(`Chọn 1 lá trên tay để nộp cho ${receiver?.name ?? 'đối thủ'}...`)
+        .addOptions(
+          grouped.slice(0, 25).map(([cid, qty]) => {
+            const meta = VIT_CARD_CATALOG[cid];
+            return new StringSelectMenuOptionBuilder()
+              .setLabel(`${meta.name}${qty > 1 ? ` (×${qty})` : ''}`)
+              .setValue(cid)
+              .setDescription(meta.description.slice(0, 98));
+          })
+        );
+      rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu));
+      rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(audioBtn()));
+    } else {
+      rows.push(
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(buildVitId('noop', state.matchId))
+            .setLabel(`Đang chờ ${victim?.name ?? '?'} nộp 1 lá cho ${receiver?.name ?? '?'}...`.slice(0, 80))
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(true),
+          audioBtn()
+        )
+      );
+    }
+  } else if (state.pendingAlter) {
+    const actor = state.players[state.pendingAlter.seat];
+    if (state.pendingAlter.seat === viewerSeat && !lockControls) {
+      const top = state.pendingAlter.topCards;
+      lines.push('> **Xếp 3 Lá:** Chọn thứ tự mới từ ĐỈNH xuống (lá đầu sẽ bị rút kế tiếp!):');
+      const perms: number[][] =
+        top.length === 2
+          ? [
+              [0, 1],
+              [1, 0],
+            ]
+          : [
+              [0, 1, 2],
+              [0, 2, 1],
+              [1, 0, 2],
+              [1, 2, 0],
+              [2, 0, 1],
+              [2, 1, 0],
+            ];
+      const menu = new StringSelectMenuBuilder()
+        .setCustomId(buildVitId('alter_order', state.matchId))
+        .setPlaceholder('Chọn thứ tự mới từ ĐỈNH xuống...')
+        .addOptions(
+          perms.map((perm) => {
+            const label = perm.map((idx) => VIT_CARD_CATALOG[top[idx]].shortName).join(' → ');
+            return new StringSelectMenuOptionBuilder()
+              .setLabel(label.slice(0, 98))
+              .setValue(perm.join(','))
+              .setDescription(
+                `Đỉnh: ${VIT_CARD_CATALOG[top[perm[0]]].name} · Thứ 2: ${VIT_CARD_CATALOG[top[perm[1]]].name}`.slice(0, 98)
+              );
+          })
+        );
+      rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu));
+      rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(audioBtn()));
+    } else {
+      rows.push(
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+          new ButtonBuilder()
+            .setCustomId(buildVitId('noop', state.matchId))
+            .setLabel(`Đang chờ ${actor?.name ?? '?'} xếp lại 3 lá đỉnh...`.slice(0, 80))
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(true),
+          audioBtn()
+        )
+      );
+    }
+  } else if (!player?.alive) {
+    rows.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(buildVitId('noop', state.matchId))
+          .setLabel('Bạn đã nổ · Đang xem trực tiếp')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(true),
+        audioBtn()
+      )
+    );
+  } else if (isMyTurn && !lockControls && uiMode.kind !== 'main') {
+    // Inline sub-pickers (Target / Combo / Pair / Triple / Triple Call / Five) inside the SAME 1 screen!
+    const backRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(buildVitId('ui_back', state.matchId))
+        .setLabel('← Quay Lại')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(buildVitId('draw', state.matchId))
+        .setLabel(`Rút Bài (${state.deck.length} lá · ${prob.percent}%)`)
+        .setStyle(ButtonStyle.Success),
+      audioBtn()
+    );
+
+    if (uiMode.kind === 'target') {
+      const meta = VIT_CARD_CATALOG[uiMode.cardId];
+      const aliveOpps = getAlivePlayers(state).filter(
+        (p) => p.seat !== viewerSeat && (uiMode.cardId !== 'xin_deu' || p.hand.length > 0)
+      );
+      if (aliveOpps.length > 0) {
+        lines.push(`> **Chọn mục tiêu để tung ${meta.name}:**`);
+        const menu = new StringSelectMenuBuilder()
+          .setCustomId(buildVitId('play_target', state.matchId, uiMode.cardId))
+          .setPlaceholder(`Chọn đối thủ để tung ${meta.name}...`)
+          .addOptions(
+            aliveOpps.map((p) => {
+              const opt = new StringSelectMenuOptionBuilder()
+                .setLabel(`${p.name} (${p.hand.length} lá)`)
+                .setValue(String(p.seat));
+              const flags = [
+                p.taxedBySeat !== undefined ? 'Đang bị Đóng Thuế' : null,
+                p.blinded ? 'Đang bị Mù' : null,
+              ]
+                .filter(Boolean)
+                .join(' · ');
+              if (flags) opt.setDescription(flags);
+              return opt;
+            })
+          );
+        rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu));
+      }
+      rows.push(backRow);
+    } else if (uiMode.kind === 'combo_pick') {
+      const options = getAvailableComboOptions(state, viewerSeat);
+      if (options.length > 0) {
+        lines.push('> **Ghép Combo:** Đôi = cướp mù · Ba = gọi tên đòi lá · Ngũ Sắc = nhặt chồng bỏ.');
+        const menu = new StringSelectMenuBuilder()
+          .setCustomId(buildVitId('combo_pick', state.matchId))
+          .setPlaceholder('Chọn Combo muốn tung...')
+          .addOptions(options);
+        rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu));
+      }
+      rows.push(backRow);
+    } else if (uiMode.kind === 'combo_pair_target') {
+      const aliveOpps = getAlivePlayers(state).filter(
+        (p) => p.seat !== viewerSeat && p.hand.length > 0
+      );
+      if (aliveOpps.length > 0) {
+        lines.push(
+          `> **Combo Đôi (2× ${VIT_CARD_CATALOG[uiMode.cardId].name}):** Chọn đối thủ để cướp mù 1 lá:`
+        );
+        const menu = new StringSelectMenuBuilder()
+          .setCustomId(buildVitId('combo_pair_target', state.matchId, uiMode.cardId))
+          .setPlaceholder('Chọn đối thủ để cướp mù 1 lá...')
+          .addOptions(
+            aliveOpps.map((p) =>
+              new StringSelectMenuOptionBuilder()
+                .setLabel(`${p.name} (${p.hand.length} lá)`)
+                .setValue(String(p.seat))
+            )
+          );
+        rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu));
+      }
+      rows.push(backRow);
+    } else if (uiMode.kind === 'combo_triple_target') {
+      const aliveOpps = getAlivePlayers(state).filter(
+        (p) => p.seat !== viewerSeat && p.hand.length > 0
+      );
+      if (aliveOpps.length > 0) {
+        lines.push(
+          `> **Combo Ba (3× ${VIT_CARD_CATALOG[uiMode.cardId].name}):** Chọn đối thủ muốn đòi bài:`
+        );
+        const menu = new StringSelectMenuBuilder()
+          .setCustomId(buildVitId('combo_triple_target', state.matchId, uiMode.cardId))
+          .setPlaceholder('Chọn đối thủ để đòi bài...')
+          .addOptions(
+            aliveOpps.map((p) =>
+              new StringSelectMenuOptionBuilder()
+                .setLabel(`${p.name} (${p.hand.length} lá)`)
+                .setValue(String(p.seat))
+            )
+          );
+        rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu));
+      }
+      rows.push(backRow);
+    } else if (uiMode.kind === 'combo_triple_call') {
+      const callables = (Object.keys(VIT_CARD_CATALOG) as VitCardId[]).filter(
+        (id) => id !== 'vit_no' && id !== 'vit_den' && (state.enableExpansion || !VIT_CARD_CATALOG[id].expansion)
+      );
+      const targetName = state.players[uiMode.targetSeat]?.name ?? 'đối thủ';
+      lines.push(`> **Combo Ba:** Gọi tên lá bài bắt **${targetName}** phải nộp:`);
+      const menu = new StringSelectMenuBuilder()
+        .setCustomId(
+          buildVitId('combo_triple_call', state.matchId, `${uiMode.cardId}|${uiMode.targetSeat}`)
+        )
+        .setPlaceholder('Gọi tên lá bài bắt họ nộp...')
+        .addOptions(
+          callables.slice(0, 25).map((cid) =>
+            new StringSelectMenuOptionBuilder()
+              .setLabel(VIT_CARD_CATALOG[cid].name)
+              .setValue(cid)
+          )
+        );
+      rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu));
+      rows.push(backRow);
+    } else if (uiMode.kind === 'combo_five_pick') {
+      const salvageable = Array.from(
+        new Set(state.discardPile.filter((c) => c !== 'vit_no' && c !== 'vit_den'))
+      );
+      if (salvageable.length > 0) {
+        lines.push('> **Combo Ngũ Sắc:** Chọn 1 lá từ chồng bài bỏ để nhặt lên tay:');
+        const menu = new StringSelectMenuBuilder()
+          .setCustomId(buildVitId('combo_five_pick', state.matchId))
+          .setPlaceholder('Chọn lá bài muốn nhặt từ chồng bỏ...')
+          .addOptions(
+            salvageable.slice(0, 25).map((cid) =>
+              new StringSelectMenuOptionBuilder()
+                .setLabel(VIT_CARD_CATALOG[cid].name)
+                .setValue(cid)
+                .setDescription(VIT_CARD_CATALOG[cid].description.slice(0, 98))
+            )
+          );
+        rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu));
+      }
+      rows.push(backRow);
+    }
+  } else if (isMyTurn && !lockControls) {
+    // Active player's main turn controls: Row 1 = Action Buttons, Row 2 = Play Card SelectMenu!
+    const comboOptions = getAvailableComboOptions(state, viewerSeat);
+    rows.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(buildVitId('draw', state.matchId))
+          .setLabel(`Rút Bài (${state.deck.length} lá · ${prob.percent}%)`)
+          .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+          .setCustomId(buildVitId('combo', state.matchId))
+          .setLabel('Ghép Combo')
+          .setStyle(comboOptions.length > 0 ? ButtonStyle.Primary : ButtonStyle.Secondary)
+          .setDisabled(player.blinded || comboOptions.length === 0),
+        audioBtn(),
+        new ButtonBuilder()
+          .setCustomId(buildVitId('forfeit', state.matchId))
+          .setLabel('Rút Lui')
+          .setStyle(ButtonStyle.Secondary)
+      )
+    );
+
+    if (player.blinded && player.hand.length > 0) {
+      const blindMenu = new StringSelectMenuBuilder()
+        .setCustomId(buildVitId('play_blind', state.matchId))
+        .setPlaceholder('Đang bị Mù! Chọn bừa 1 vị trí lá để đánh mù...')
+        .addOptions(
+          player.hand.slice(0, 25).map((_, idx) =>
+            new StringSelectMenuOptionBuilder()
+              .setLabel(`Đánh mù vị trí #${idx + 1}`)
+              .setValue(String(idx))
+              .setDescription('Đánh mù lá bài này')
+          )
+        );
+      rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(blindMenu));
+    } else {
+      const counts = new Map<VitCardId, number>();
+      for (const c of player.hand) counts.set(c, (counts.get(c) ?? 0) + 1);
+      const playableIds = Array.from(counts.keys())
+        .filter((id) => VIT_CARD_CATALOG[id].playableDirectly)
+        .sort((a, b) => VIT_CARD_CATALOG[a].name.localeCompare(VIT_CARD_CATALOG[b].name, 'vi'));
+      if (playableIds.length > 0) {
+        const playMenu = new StringSelectMenuBuilder()
+          .setCustomId(buildVitId('play_card', state.matchId))
+          .setPlaceholder('Chọn Bài Chức Năng để đánh ngay...')
+          .addOptions(
+            playableIds.slice(0, 25).map((id) => {
+              const meta = VIT_CARD_CATALOG[id];
+              const qty = counts.get(id) ?? 1;
+              return new StringSelectMenuOptionBuilder()
+                .setLabel(`${meta.name}${qty > 1 ? ` (×${qty})` : ''}`)
+                .setValue(id)
+                .setDescription(meta.description.slice(0, 98));
+            })
+          );
+        rows.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(playMenu));
+      }
+    }
+  } else {
+    // Waiting for opponent / bot OR playing animation
+    const waitLabel = lockControls
+      ? 'Đang chạy hoạt ảnh...'
+      : `Đang chờ lượt ${active?.name ?? '...'}...`;
+    rows.push(
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(buildVitId('noop', state.matchId))
+          .setLabel(waitLabel.slice(0, 80))
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(true),
+        audioBtn(),
+        new ButtonBuilder()
+          .setCustomId(buildVitId('forfeit', state.matchId))
+          .setLabel('Rút Lui')
+          .setStyle(ButtonStyle.Secondary)
+          .setDisabled(lockControls)
+      )
+    );
+  }
+
+  return {
+    content: lines.join('\n'),
+    embeds: [],
+    files: [file],
+    components: rows,
+    attachments: [],
+  };
+}
+
 /**
  * Builds the ephemeral Private Hand view (pixel card strip PNG + direct play select menu!).
- * When `player.blinded === true` (Mù Tạm Thời), conceals every card and lets player pick a blind slot!
+ * Kept for backwards compatibility / fallback.
  */
 export function buildVitPrivateHandPayload(
   state: VitNoState,
@@ -419,9 +1064,9 @@ export function buildVitPrivateHandPayload(
         .addOptions(
           player.hand.slice(0, 25).map((_, idx) =>
             new StringSelectMenuOptionBuilder()
-              .setLabel(`Đánh mù lá ở vị trí #${idx + 1}`)
+              .setLabel(`Đánh mù vị trí #${idx + 1}`)
               .setValue(String(idx))
-              .setDescription('Không biết là lá gì — nếu không đánh lẻ được sẽ mất phí!')
+              .setDescription('Đánh mù lá bài này')
           )
         );
       components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(blindMenu));
@@ -441,7 +1086,6 @@ export function buildVitPrivateHandPayload(
     };
   }
 
-  // Count & sort unique cards for crisp grouped summary + playable menu
   const counts = new Map<VitCardId, number>();
   for (const c of player.hand) counts.set(c, (counts.get(c) ?? 0) + 1);
 
@@ -466,33 +1110,6 @@ export function buildVitPrivateHandPayload(
     components.push(new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(playMenu));
   }
 
-  // Quick Combo shortcut button inside private hand when it's your turn and you hold a playable combo
-  if (isMyTurn) {
-    const hasPair = Array.from(counts.entries()).some(
-      ([cid, q]) => cid !== 'vit_no' && cid !== 'vit_den' && q >= 2
-    );
-    const aliveOppsWithCards = getAlivePlayers(state).some(
-      (p) => p.seat !== seat && p.hand.length > 0
-    );
-    const distinctNonBomb = Array.from(counts.keys()).filter(
-      (c) => c !== 'vit_no' && c !== 'vit_den'
-    ).length;
-    const hasFive =
-      distinctNonBomb >= 5 &&
-      state.discardPile.some((c) => c !== 'vit_no' && c !== 'vit_den');
-    if ((hasPair && aliveOppsWithCards) || hasFive) {
-      components.push(
-        new ActionRowBuilder<ButtonBuilder>().addComponents(
-          new ButtonBuilder()
-            .setCustomId(buildVitId('combo', state.matchId))
-            .setLabel('Ghép Combo Ngay')
-            .setStyle(ButtonStyle.Secondary)
-        )
-      );
-    }
-  }
-
-  // Crisp 2-line separation: Action/Defense vs Normal cards (grouped with ×N, ZERO wall of text!)
   const actionList: string[] = [];
   const normalList: string[] = [];
   const sortedEntries = Array.from(counts.entries()).sort((a, b) =>
@@ -501,24 +1118,8 @@ export function buildVitPrivateHandPayload(
   for (const [id, qty] of sortedEntries) {
     const meta = VIT_CARD_CATALOG[id];
     const entry = `**${meta.name}**${qty > 1 ? ` ×${qty}` : ''}`;
-    if (meta.category === 'combo') {
-      normalList.push(entry);
-    } else {
-      actionList.push(entry);
-    }
-  }
-
-  const statusNotes: string[] = [];
-  if (player.hand.includes('vit_no')) {
-    statusNotes.push('Đang giữ bí mật **Vịt Nổ** nhờ Chồng Giáp Vịt.');
-  }
-  if (player.taxedBySeat !== undefined) {
-    statusNotes.push(
-      `Đang bị **Đóng Thuế** bởi **${state.players[player.taxedBySeat]?.name ?? '?'}**.`
-    );
-  }
-  if (isMyTurn) {
-    statusNotes.push('Đang là lượt của bạn — chọn lá ở hộp trên để đánh thẳng hoặc bấm Rút Bài trên bàn.');
+    if (meta.category === 'combo') normalList.push(entry);
+    else actionList.push(entry);
   }
 
   return {
@@ -527,7 +1128,6 @@ export function buildVitPrivateHandPayload(
       `### BÀI CỦA ${player.name.toUpperCase()} (${player.hand.length} lá)`,
       actionList.length > 0 ? `**Chức Năng:** ${actionList.join(' · ')}` : null,
       normalList.length > 0 ? `**Bài Thường:** ${normalList.join(' · ')}` : null,
-      ...statusNotes.map((n) => `-# ${n}`),
     ]
       .filter(Boolean)
       .join('\n'),
@@ -539,260 +1139,7 @@ export function buildVitPrivateHandPayload(
 }
 
 /**
- * Ephemeral target selector for targeted single cards (`Xin Đểu`, `Chỉ Đích Danh x2`, `Đóng Thuế`, `Mù Tạm Thời`).
- */
-export function buildVitTargetSelectPayload(
-  state: VitNoState,
-  actorSeat: number,
-  cardId: VitCardId
-): {
-  content: string;
-  components: ActionRowBuilder<StringSelectMenuBuilder>[];
-} {
-  const meta = VIT_CARD_CATALOG[cardId];
-  const aliveOpps = getAlivePlayers(state).filter(
-    (p) => p.seat !== actorSeat && (cardId !== 'xin_deu' || p.hand.length > 0)
-  );
-  const menu = new StringSelectMenuBuilder()
-    .setCustomId(buildVitId('play_target', state.matchId, cardId))
-    .setPlaceholder(`Chọn đối thủ để tung ${meta.name}...`)
-    .addOptions(
-      aliveOpps.map((p) =>
-        new StringSelectMenuOptionBuilder()
-          .setLabel(`${p.name} (${p.hand.length} lá)`)
-          .setValue(String(p.seat))
-          .setDescription(
-            [
-              p.taxedBySeat !== undefined ? 'Đang bị Đóng Thuế' : null,
-              p.blinded ? 'Đang bị Mù' : null,
-              'Bấm để chọn mục tiêu này',
-            ]
-              .filter(Boolean)
-              .join(' · ')
-          )
-      )
-    );
-  return {
-    content: `Chọn mục tiêu cho lá **${meta.name}**:`,
-    components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)],
-  };
-}
-
-/**
- * Ephemeral secret depth picker for reinserting `Vịt Nổ` (after Dập Ngòi) or `Vịt Đen Hạt Nhân` (1st draw).
- */
-export function buildVitDefusePlacePayload(state: VitNoState): {
-  content: string;
-  components: ActionRowBuilder<StringSelectMenuBuilder>[];
-} {
-  const isVitDen = state.pendingDefuse?.kind === 'vit_den_first';
-  const bombName = isVitDen ? 'Vịt Đen Hạt Nhân (lật ngửa)' : 'Vịt Nổ';
-  const totalAfter = state.deck.length + 1;
-  const menu = new StringSelectMenuBuilder()
-    .setCustomId(buildVitId('defuse_place', state.matchId))
-    .setPlaceholder(`Chọn vị trí nhét lại ${bombName} (xấp sẽ có ${totalAfter} lá)...`)
-    .addOptions(
-      new StringSelectMenuOptionBuilder()
-        .setLabel('Ngay trên đỉnh (Vị trí #1 — người kế rút trúng luôn!)')
-        .setValue('top'),
-      new StringSelectMenuOptionBuilder()
-        .setLabel('Vị trí thứ 2 từ trên xuống')
-        .setValue('pos2'),
-      new StringSelectMenuOptionBuilder()
-        .setLabel('Vị trí thứ 3 từ trên xuống')
-        .setValue('pos3'),
-      new StringSelectMenuOptionBuilder()
-        .setLabel('Vị trí thứ 4 từ trên xuống')
-        .setValue('pos4'),
-      new StringSelectMenuOptionBuilder()
-        .setLabel('Giữa xấp bài rút')
-        .setValue('mid'),
-      new StringSelectMenuOptionBuilder()
-        .setLabel('Dưới đáy xấp bài rút')
-        .setValue('bottom'),
-      new StringSelectMenuOptionBuilder()
-        .setLabel('Nhét ngẫu nhiên hoàn toàn')
-        .setValue('random')
-    );
-
-  return {
-    content: `Chọn bí mật vị trí nhét lại **${bombName}** vào xấp rút (chỉ mình bạn biết!):`,
-    components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)],
-  };
-}
-
-/**
- * Ephemeral card picker for `Xin Đểu` victim (grouped by card type with ×N count — no duplicate clutter!).
- */
-export function buildVitFavorPickerPayload(state: VitNoState, fromSeat: number): {
-  content: string;
-  components: ActionRowBuilder<StringSelectMenuBuilder>[];
-} {
-  const victim = state.players[fromSeat];
-  const receiver = state.players[state.pendingFavor?.toSeat ?? 0];
-  const counts = new Map<VitCardId, number>();
-  for (const cid of victim.hand) {
-    counts.set(cid, (counts.get(cid) ?? 0) + 1);
-  }
-  const grouped = Array.from(counts.entries()).sort((a, b) => {
-    const aNorm = VIT_CARD_CATALOG[a[0]].category === 'combo' ? 0 : 1;
-    const bNorm = VIT_CARD_CATALOG[b[0]].category === 'combo' ? 0 : 1;
-    if (aNorm !== bNorm) return aNorm - bNorm; // Put Normal cards at the top for easy giving!
-    return VIT_CARD_CATALOG[a[0]].name.localeCompare(VIT_CARD_CATALOG[b[0]].name, 'vi');
-  });
-
-  const menu = new StringSelectMenuBuilder()
-    .setCustomId(buildVitId('favor_give', state.matchId))
-    .setPlaceholder(`Chọn 1 lá trên tay để nộp cho ${receiver?.name ?? 'đối thủ'}...`)
-    .addOptions(
-      grouped.slice(0, 25).map(([cid, qty]) => {
-        const meta = VIT_CARD_CATALOG[cid];
-        return new StringSelectMenuOptionBuilder()
-          .setLabel(`${meta.name}${qty > 1 ? ` (×${qty})` : ''}`)
-          .setValue(cid)
-          .setDescription(meta.description.slice(0, 98));
-      })
-    );
-  return {
-    content: `**${receiver?.name}** vừa tung **Xin Đểu** vào bạn! Hãy chọn 1 lá bài để nộp (có 90 giây để chọn):`,
-    components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)],
-  };
-}
-
-/**
- * Ephemeral permutation picker for `Xếp 3 Lá` with crisp pixel preview of the 3 top cards!
- */
-export function buildVitAlterPickerPayload(state: VitNoState): {
-  content: string;
-  embeds: EmbedBuilder[];
-  files: AttachmentBuilder[];
-  components: ActionRowBuilder<StringSelectMenuBuilder>[];
-  attachments: [];
-} {
-  const top = state.pendingAlter?.topCards ?? [];
-  const media = renderVitCardsPreviewPng(top, 'XẾP 3 LÁ ĐỈNH (TỪ TRÊN XUỐNG)');
-  const file = new AttachmentBuilder(media.buffer, { name: media.filename });
-
-  const perms: number[][] =
-    top.length === 2
-      ? [
-          [0, 1],
-          [1, 0],
-        ]
-      : [
-          [0, 1, 2],
-          [0, 2, 1],
-          [1, 0, 2],
-          [1, 2, 0],
-          [2, 0, 1],
-          [2, 1, 0],
-        ];
-
-  const menu = new StringSelectMenuBuilder()
-    .setCustomId(buildVitId('alter_order', state.matchId))
-    .setPlaceholder('Chọn thứ tự mới từ ĐỈNH xuống...')
-    .addOptions(
-      perms.map((perm) => {
-        const label = perm.map((idx) => VIT_CARD_CATALOG[top[idx]].shortName).join(' → ');
-        return new StringSelectMenuOptionBuilder()
-          .setLabel(label.slice(0, 98))
-          .setValue(perm.join(','))
-          .setDescription(
-            `Đỉnh: ${VIT_CARD_CATALOG[top[perm[0]]].name} · Thứ 2: ${VIT_CARD_CATALOG[top[perm[1]]].name}`
-          );
-      })
-    );
-
-  return {
-    content:
-      '**Xếp 3 Lá:** Chọn thứ tự mới từ trên xuống dưới (lá đầu tiên sẽ là lá bị rút kế tiếp!):',
-    embeds: [],
-    files: [file],
-    components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)],
-    attachments: [],
-  };
-}
-
-/**
- * Ephemeral Combo builder (Đôi = cướp mù 1 lá; Ba = gọi tên bắt nộp; Ngũ Sắc = nhặt chồng bỏ).
- */
-export function buildVitComboMenuPayload(
-  state: VitNoState,
-  seat: number
-): {
-  content: string;
-  components: ActionRowBuilder<StringSelectMenuBuilder>[];
-} {
-  const player = state.players[seat];
-  const counts = new Map<VitCardId, number>();
-  for (const c of player.hand) {
-    if (c === 'vit_no' || c === 'vit_den') continue;
-    counts.set(c, (counts.get(c) ?? 0) + 1);
-  }
-
-  const options: StringSelectMenuOptionBuilder[] = [];
-  const aliveOppsWithCards = getAlivePlayers(state).filter(
-    (p) => p.seat !== seat && p.hand.length > 0
-  );
-
-  // Pair combos (any 2 identical cards -> blind steal!)
-  if (aliveOppsWithCards.length > 0) {
-    for (const [cid, qty] of counts.entries()) {
-      if (qty >= 2) {
-        options.push(
-          new StringSelectMenuOptionBuilder()
-            .setLabel(`Combo ĐÔI: 2× ${VIT_CARD_CATALOG[cid].name}`)
-            .setValue(`pair:${cid}`)
-            .setDescription('Cướp mù 1 lá ngẫu nhiên từ tay 1 đối thủ bạn chọn.')
-        );
-      }
-      if (qty >= 3) {
-        options.push(
-          new StringSelectMenuOptionBuilder()
-            .setLabel(`Combo BA: 3× ${VIT_CARD_CATALOG[cid].name}`)
-            .setValue(`triple:${cid}`)
-            .setDescription('Chọn đối thủ và gọi đích danh 1 lá bài bắt họ nộp ngay!')
-        );
-      }
-    }
-  }
-
-  // Five distinct cards -> pick 1 card from discard pile
-  const distinct = Array.from(counts.keys());
-  const salvageableDiscard = Array.from(
-    new Set(state.discardPile.filter((c) => c !== 'vit_no' && c !== 'vit_den'))
-  );
-  if (distinct.length >= 5 && salvageableDiscard.length > 0) {
-    options.push(
-      new StringSelectMenuOptionBuilder()
-        .setLabel('Combo NGŨ SẮC (5 lá khác loại)')
-        .setValue('five:auto')
-        .setDescription('Bỏ 5 lá khác loại để nhặt 1 lá tùy chọn từ chồng bài bỏ!')
-    );
-  }
-
-  if (options.length === 0) {
-    return {
-      content:
-        '**Chưa đủ bài ghép Combo.**\n-# Luật Combo: **Đôi** (2 lá giống nhau) cướp mù 1 lá · **Ba** (3 lá giống nhau) gọi tên đòi lá · **Ngũ Sắc** (5 lá khác loại) nhặt 1 lá từ chồng bỏ.',
-      components: [],
-    };
-  }
-
-  const menu = new StringSelectMenuBuilder()
-    .setCustomId(buildVitId('combo_pick', state.matchId))
-    .setPlaceholder('Chọn Combo muốn tung...')
-    .addOptions(options.slice(0, 25));
-
-  return {
-    content:
-      '**Ghép Combo:** Chọn bộ bài muốn đánh\n-# **Đôi:** cướp mù 1 lá · **Ba:** gọi tên đòi lá · **Ngũ Sắc:** nhặt chồng bỏ.',
-    components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)],
-  };
-}
-
-/**
- * Ephemeral private intel card payload (Soi 3 Lá, stolen card, Chồng Giáp Vịt save).
+ * Ephemeral private intel card payload (kept for fallback compatibility).
  */
 export function buildVitPrivateIntelPayload(intel: VitPrivateIntel): {
   content: string;
@@ -806,7 +1153,7 @@ export function buildVitPrivateIntelPayload(intel: VitPrivateIntel): {
     files.push(new AttachmentBuilder(media.buffer, { name: media.filename }));
   }
   return {
-    content: [`### ${intel.title}`, intel.summary, '-# Tin nhắn riêng — chỉ mình bạn thấy.'].join('\n'),
+    content: [`### ${intel.title}`, intel.summary].join('\n'),
     embeds: [],
     files,
     attachments: [],
