@@ -378,7 +378,35 @@ export function startVitNoMatch(
   const expTag = state.enableExpansion ? ' (Gói Mở Rộng)' : ' (Cơ Bản)';
   state.feed = pushFeed(
     state.feed,
-    `Chia xong ${startingHandNonDefuse + 1} lá mỗi người (${totalBombs} bom Vịt trong xấp)${expTag}. Lượt đầu: ${starter.name}!`
+    `Bắt đầu ván Vịt Nổ${expTag} (${totalBombs} bom Vịt trong xấp)! Đang quay ngẫu nhiên người đi lượt đầu tiên...`
+  );
+  state.lastVisual = {
+    kind: 'first_turn',
+    actorSeat: state.currentTurn,
+    subtitle: 'QUAY NGẪU NHIÊN NGƯỜI ĐI TRƯỚC...',
+    seq: state.lastVisual.seq + 1,
+  };
+  state.updatedAt = Date.now();
+
+  return {
+    ok: true,
+    state,
+    followUpDeal: true,
+    publicVoiceText: 'Đang quay ngẫu nhiên người đi lượt đầu tiên.',
+  };
+}
+
+/**
+ * Stage 2 intro right after the 7.2s First-Turn Roulette GIF completes:
+ * plays the 20fps Deal Cards GIF and reveals the first starter!
+ */
+export function buildDealIntroResult(state: VitNoState): VitActionResult {
+  const starter = state.players[state.currentTurn] ?? state.players[0];
+  const handSize = state.players[0]?.hand.length ?? 7;
+  const totalBombs = Math.max(1, state.players.length - 1);
+  state.feed = pushFeed(
+    state.feed,
+    `Chia xong ${handSize} lá mỗi người (${totalBombs} bom Vịt trong xấp). Lượt đầu: ${starter.name}!`
   );
   state.lastVisual = {
     kind: 'deal',
@@ -1210,9 +1238,11 @@ function openNinWindow(
     state.feed,
     `${label}! Ai có lá NÍN! bấm nút bên dưới (có 10 giây sau khi xong hoạt ảnh) để HỦY lá vừa đánh.`
   );
+  const targetSeat = 'targetSeat' in action ? action.targetSeat : undefined;
   state.lastVisual = {
     kind: 'play_card',
     actorSeat: action.actorSeat,
+    targetSeat,
     cardId: visualCard,
     cardQty: cardQty > 1 ? cardQty : undefined,
     subtitle: `${label.toUpperCase()}`,

@@ -373,6 +373,7 @@ export interface NinWindowState {
 
 export type VitAnimKind =
   | 'lobby'
+  | 'first_turn'
   | 'deal'
   | 'idle'
   | 'draw_safe'
@@ -495,8 +496,10 @@ export interface VitActionResult {
     | 'last_chance_win'
     | 'last_chance_boom'
     | 'victory';
-  /** Trigger opening or resetting the 5s Nín! window timer */
+  /** Trigger opening or resetting the 10s Nín! window timer */
   scheduleNinTimer?: boolean;
+  /** Trigger Stage 2 Deal Cards GIF right after Stage 1 7.2s First-Turn Roulette completes */
+  followUpDeal?: boolean;
   /** Trigger penalty application on victim who just exploded */
   explodedSeat?: number;
 }

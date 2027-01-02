@@ -110,6 +110,13 @@ export function buildVitBoardPayload(
       );
     }
     lines.push(formatNewestFeed(state.feed, 2));
+  } else if (state.lastVisual.kind === 'first_turn' && !opts?.forceStatic) {
+    const prob = getBombDrawProbability(state);
+    lines.push(
+      `### ${pxText('px_fire', '[VỊT NỔ]')} ĐANG QUAY NGẪU NHIÊN NGƯỜI ĐI LƯỢT ĐẦU TIÊN...`
+    );
+    lines.push(`Bàn **${state.players.length} người** · **${prob.bombCount} bom Vịt** trong xấp${voiceTag}`);
+    lines.push(formatNewestFeed(state.feed, 1));
   } else {
     const active = state.players[state.currentTurn];
     const prob = getBombDrawProbability(state);

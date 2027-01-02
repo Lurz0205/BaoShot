@@ -413,8 +413,8 @@ function finalizeMatchStart(
 
   state.phase = 'playing';
   state.round = 1;
-  state.currentTurn =
-    state.mode === 'dealer' ? 0 : Math.floor(rng() * state.players.length);
+  // Truly randomize who goes first across ALL modes (including Solo vs Chủ Sòng!)
+  state.currentTurn = Math.floor(rng() * state.players.length);
   const dealtItems = startRoundRack(state, rng, true);
 
   const starter = state.players[state.currentTurn].name;
@@ -424,33 +424,27 @@ function finalizeMatchStart(
   const totalShells = state.chamber.length;
 
   state.feed = [
-    `${roster} đều đã sẵn sàng. Trận đấu bắt đầu.`,
-    `${roundLabel}: Bàn vừa phát đồ và nạp ${totalShells} viên vào băng đạn. Lượt đầu thuộc về ${starter}.`,
+    `${roster} đều đã sẵn sàng. Đang quay ngẫu nhiên người đi trước...`,
+    `${roundLabel}: Bàn chuẩn bị phát đồ và nạp ${totalShells} viên đạn. Người đi trước: ${starter}.`,
   ];
   state.lastVisual = {
-    kind: 'reload',
+    kind: 'first_turn',
     actorSeat: state.currentTurn,
     dealtItems,
     seq: state.lastVisual.seq + 1,
+  };
+  state.pendingTransition = {
+    kind: 'start_match_reload',
+    nextRound: 1,
+    nextStarterSeat: state.currentTurn,
   };
   state.updatedAt = Date.now();
 
   return {
     ok: true,
     state,
-    soundEffect: 'reload',
-    soundDelayMs: 250,
-    voiceCue: {
-      clipId: pickRandom(['match_start_1', 'match_start_2'], rng),
-    },
-    ttsNarration: pickTts(
-      'matchStart',
-      {
-        total: totalShells,
-        starter,
-      },
-      rng
-    ),
+    hasPendingTransition: true,
+    ttsNarration: 'Đang quay ngẫu nhiên người đi lượt đầu tiên.',
   };
 }
 
@@ -842,6 +836,43 @@ export function applyPendingTransition(
         clipId: pickRandom(['round_break_1', 'round_break_2'], rng),
       },
       ttsNarration: `${roundWinner} vừa thắng hiệp ${state.round}. Mọi người bấm sẵn sàng để sang hiệp ${pending.nextRound} nhé.`,
+    };
+  }
+
+  if (pending.kind === 'start_match_reload') {
+    const starter = state.players[state.currentTurn].name;
+    const totalShells = state.chamber.length;
+    const roundLabel =
+      state.maxRounds === 1 ? 'Trận 1 hiệp' : `Hiệp 1/${state.maxRounds}`;
+    state.feed = pushFeed(
+      state.feed,
+      `${roundLabel}: Bàn vừa phát đồ và nạp ${totalShells} viên vào băng đạn. Lượt đầu thuộc về ${starter}.`
+    );
+    state.lastVisual = {
+      kind: 'reload',
+      actorSeat: state.currentTurn,
+      dealtItems: state.lastVisual.dealtItems,
+      seq: state.lastVisual.seq + 1,
+    };
+    state.updatedAt = Date.now();
+    return {
+      ok: true,
+      state,
+      triggerDealerTurn:
+        state.phase === 'playing' && state.players[state.currentTurn].isBot,
+      soundEffect: 'reload',
+      soundDelayMs: 250,
+      voiceCue: {
+        clipId: pickRandom(['match_start_1', 'match_start_2'], rng),
+      },
+      ttsNarration: pickTts(
+        'matchStart',
+        {
+          total: totalShells,
+          starter,
+        },
+        rng
+      ),
     };
   }
 

@@ -394,7 +394,12 @@ export function buildBoardPayloadWithMeta(
     if (opts?.lockControls) {
       const vis = state.lastVisual;
       const actor = state.players[vis.actorSeat] ?? activePlayer;
-      if (vis.kind === 'fire_live' || vis.kind === 'fire_blank') {
+      if (vis.kind === 'first_turn') {
+        lines.push(
+          `### ${pxText('px_fire', '[ĐANG ĐẤU]')} ${titlePrefix} — ĐANG QUAY NGẪU NHIÊN NGƯỜI ĐI TRƯỚC`
+        );
+        lines.push(`-# Theo dõi vòng quay chọn người khai hỏa trên bàn chơi...${voiceTag}`);
+      } else if (vis.kind === 'fire_live' || vis.kind === 'fire_blank') {
         lines.push(
           `### ${pxText('px_fire', '[ĐANG ĐẤU]')} ${titlePrefix} — ${actor.name.toUpperCase()} ĐANG BÓP CÒ`
         );

@@ -181,6 +181,7 @@ export interface PlayerState {
 
 export type BoardAnimationKind =
   | 'idle'
+  | 'first_turn'
   | 'reload'
   | 'fire_live'
   | 'fire_blank'
@@ -190,7 +191,11 @@ export type BoardAnimationKind =
   | 'round_clear'
   | 'victory';
 
-export type PendingTransitionKind = 'reload_rack' | 'round_break' | 'finish_match';
+export type PendingTransitionKind =
+  | 'start_match_reload'
+  | 'reload_rack'
+  | 'round_break'
+  | 'finish_match';
 
 export interface PendingTransitionInfo {
   kind: PendingTransitionKind;

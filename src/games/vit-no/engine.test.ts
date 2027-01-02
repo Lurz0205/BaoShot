@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   addBotToVitNoLobby,
+  buildDealIntroResult,
   createVitNoMatch,
   drawCardFromDeck,
   getBombDrawProbability,
@@ -16,7 +17,8 @@ import {
   submitAlterOrder,
   submitFavorCard,
 } from './engine';
-import type { VitNoState } from './types';
+import { renderVitNoBoard } from './renderer';
+import type { VitCardId, VitNoState } from './types';
 
 function makeStartedMatch(opts?: {
   players?: number;
@@ -59,6 +61,9 @@ test('Deck setup deals 1 Dập Ngòi + 6 safe cards per player and embeds bombs 
   // 4 players -> 2 Vịt Nổ + 1 Vịt Đen Hạt Nhân = 3 bombs total (strictly N - 1)
   assert.equal(vitNoCount, 2);
   assert.equal(vitDenCount, 1);
+  assert.equal(state.lastVisual.kind, 'first_turn');
+  const dealStage = buildDealIntroResult(state);
+  assert.equal(dealStage.ok, true);
   assert.equal(state.lastVisual.kind, 'deal');
   assert.ok(getBombDrawProbability(state).percent > 0 && getBombDrawProbability(state).percent < 100);
 
@@ -303,3 +308,67 @@ test('Xin Đểu interactive favor + Combo Ngũ Sắc discard pickup + Bot Vịt
   assert.equal(resolveNinWindow(state).ok, true);
   assert.ok(state.players[0].hand.includes('soi_3_la'));
 });
+
+test('Vịt Nổ renders 7.2s 20fps first_turn roulette and 20fps unique animations for every card & combo', () => {
+  const state = makeStartedMatch({ players: 4, enableExpansion: true });
+  assert.equal(state.lastVisual.kind, 'first_turn');
+
+  // Stage 1: 7.2s 20fps First-Turn Roulette GIF
+  const firstTurn = renderVitNoBoard(state);
+  assert.equal(firstTurn.isAnimated, true);
+  assert.equal(firstTurn.fps, 20);
+  assert.ok(firstTurn.durationMs >= 7000, `Expected >= 7000ms, got ${firstTurn.durationMs}`);
+  assert.ok((firstTurn.frameCount ?? 0) >= 140, `Expected >= 140 frames, got ${firstTurn.frameCount}`);
+  assert.equal(firstTurn.buffer.subarray(0, 6).toString('ascii'), 'GIF89a');
+
+  // Stage 2: 20fps Deal Cards GIF
+  buildDealIntroResult(state);
+  const deal = renderVitNoBoard(state);
+  assert.equal(deal.fps, 20);
+  assert.equal(deal.buffer.subarray(0, 6).toString('ascii'), 'GIF89a');
+
+  // Verify every single playable card & all 3 combos render cleanly at 20fps!
+  const cardsToCheck: Array<{ cardId: VitCardId; qty?: number }> = [
+    { cardId: 'luon' },
+    { cardId: 'di_don' },
+    { cardId: 'chi_dich_danh' },
+    { cardId: 'soi_3_la' },
+    { cardId: 'xep_3_la' },
+    { cardId: 'xao_tung' },
+    { cardId: 'xin_deu' },
+    { cardId: 'chay_sap_mat' },
+    { cardId: 'dao_chieu' },
+    { cardId: 'moc_day' },
+    { cardId: 'doi_dinh_day' },
+    { cardId: 'dong_thue' },
+    { cardId: 'mu_tam_thoi' },
+    { cardId: 'vit_den' },
+    { cardId: 'dep_to_ong', qty: 2 },
+    { cardId: 'tra_da', qty: 3 },
+    { cardId: 'loa_keo_keo', qty: 5 },
+  ];
+
+  for (const item of cardsToCheck) {
+    state.lastVisual = {
+      kind: 'play_card',
+      actorSeat: 0,
+      targetSeat: 1,
+      cardId: item.cardId,
+      cardQty: item.qty,
+      seq: state.lastVisual.seq + 1,
+    };
+    const media = renderVitNoBoard(state);
+    assert.equal(media.isAnimated, true, `${item.cardId} must be animated`);
+    assert.equal(media.fps, 20, `${item.cardId} must be 20fps`);
+    assert.equal(media.buffer.subarray(0, 6).toString('ascii'), 'GIF89a');
+  }
+
+  // Verify core event GIFs are 20fps too
+  for (const kind of ['draw_safe', 'boom', 'nuke_boom', 'defuse', 'nin_flash', 'last_chance_win'] as const) {
+    state.lastVisual = { kind, actorSeat: 0, seq: state.lastVisual.seq + 1 };
+    const media = renderVitNoBoard(state);
+    assert.equal(media.fps, 20, `${kind} must be 20fps`);
+    assert.equal(media.buffer.subarray(0, 6).toString('ascii'), 'GIF89a');
+  }
+});
+

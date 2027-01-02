@@ -2311,6 +2311,449 @@ function renderVictoryGif(sprites: SpriteLibrary, state: GameState): RenderedBoa
   };
 }
 
+function drawPixelLine(
+  surface: PixelSurface,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  color: RGBA,
+  thickness = 1
+): void {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy))));
+  const half = Math.floor(thickness / 2);
+  for (let i = 0; i <= steps; i++) {
+    const px = Math.round(x0 + (dx * i) / steps);
+    const py = Math.round(y0 + (dy * i) / steps);
+    if (thickness <= 1) {
+      surface.setPixel(px, py, color);
+    } else {
+      surface.fillRect(px - half, py - half, thickness, thickness, color);
+    }
+  }
+}
+
+function drawPixelRing(
+  surface: PixelSurface,
+  cx: number,
+  cy: number,
+  radius: number,
+  color: RGBA,
+  dotSize = 1,
+  segments = 32
+): void {
+  for (let i = 0; i < segments; i++) {
+    const a = (i / segments) * Math.PI * 2;
+    const px = Math.round(cx + Math.cos(a) * radius);
+    const py = Math.round(cy + Math.sin(a) * radius);
+    if (dotSize <= 1) {
+      surface.setPixel(px, py, color);
+    } else {
+      surface.fillRect(px, py, dotSize, dotSize, color);
+    }
+  }
+}
+
+/**
+ * Deterministic suspenseful roulette seat schedule from Frame 22..105 that ALWAYS ends
+ * with a dramatic near-miss on the seat before `winnerSeat`, then snaps onto `winnerSeat` at Frame 106!
+ */
+function buildRouletteTimeline(playerCount: number, winnerSeat: number): number[] {
+  const n = Math.max(2, playerCount);
+  const lockFrame = 106;
+  // Step durations ramping up from turbo spin (2f) to dramatic slow ticks (11f near-miss)
+  const stepDurations = [
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    3, 3, 3, 3, 3, 3,
+    4, 4, 4, 5, 5, 6, 8, 11,
+  ];
+  // Total steps = 24, total duration = 84 frames -> starts at frame 22, lands at frame 106!
+  const totalSteps = stepDurations.length;
+  // Choose startSeat so that the last step BEFORE lockFrame (step index totalSteps - 1) is (winnerSeat - 1) mod n
+  // and step index totalSteps (at lockFrame) is winnerSeat!
+  const startSeat = (((winnerSeat - totalSteps) % n) + n) % n;
+
+  const timeline: number[] = new Array(144).fill(winnerSeat);
+  for (let f = 0; f < 22; f++) {
+    timeline[f] = -1; // Curtain boot phase (no seat highlighted yet)
+  }
+  let cursor = 22;
+  for (let s = 0; s < totalSteps; s++) {
+    const seat = (startSeat + s) % n;
+    const dur = stepDurations[s];
+    for (let k = 0; k < dur && cursor < lockFrame; k++) {
+      timeline[cursor++] = seat;
+    }
+  }
+  for (let f = lockFrame; f < 144; f++) {
+    timeline[f] = winnerSeat;
+  }
+  return timeline;
+}
+
+/**
+ * 20 FPS (144 frames × 50ms = 7.20s) CINEMATIC UNDERGROUND CRT FIRST-TURN ROULETTE (PLAY-ONCE)!
+ * Act 1 (0..21):   Blast-door curtain opening & player tactical dossier slide-in
+ * Act 2 (22..65):  Turbo spinning shotgun barrel + racing neon spotlight reticle
+ * Act 3 (66..105): Exponential slowdown + suspense near-miss hold
+ * Act 4 (106..143): Phosphor impact flash, camera shake, laser lock-on, & glowing starter reveal!
+ */
+function renderFirstTurnRouletteGif(
+  sprites: SpriteLibrary,
+  state: GameState
+): RenderedBoardMedia {
+  const totalFrames = 144; // 144 × 50ms = 7,200ms @ 20 FPS
+  const lockFrame = 106;
+  const winnerSeat = state.currentTurn;
+  const winner = state.players[winnerSeat] ?? state.players[0];
+  const n = state.players.length;
+  const timeline = buildRouletteTimeline(n, winnerSeat);
+
+  // Pre-build static backdrop once so GIF transparent delta encoding stays super fast & compact!
+  const staticBg = new PixelSurface(NATIVE_W, NATIVE_H, [6, 9, 13, 255]);
+  blitFullBg(staticBg, sprites.bg_combat_arena, [96, 108, 122, 255]);
+  staticBg.fillRect(0, 0, NATIVE_W, NATIVE_H, [5, 8, 12, 168]);
+
+  // Subtle tactical grid lines on dark floor
+  for (let gx = 20; gx < NATIVE_W; gx += 40) {
+    staticBg.fillRect(gx, 22, 1, NATIVE_H - 44, [24, 36, 46, 70]);
+  }
+  for (let gy = 40; gy < NATIVE_H - 22; gy += 36) {
+    staticBg.fillRect(0, gy, NATIVE_W, 1, [24, 36, 46, 70]);
+  }
+
+  // Static top CRT header chrome
+  staticBg.fillRect(0, 0, NATIVE_W, 20, [7, 10, 15, 246]);
+  staticBg.text('QUAY NGẪU NHIÊN LƯỢT ĐẦU', 8, 6, COL_AMBER);
+  staticBg.text(
+    state.isRanked ? `XẾP HẠNG · ${n} NGƯỜI` : `${n} NGƯỜI CHƠI`,
+    NATIVE_W - 8,
+    6,
+    COL_CRT_CYAN,
+    { align: 'right' }
+  );
+
+  // Compute crisp player card positions (symmetrical around central roulette hub at 160, 96)
+  const cardW = n <= 2 ? 96 : 94;
+  const cardH = n <= 2 ? 92 : 60;
+  const seatCards = state.players.map((p, idx) => {
+    if (n <= 2) {
+      const x = idx === 0 ? 12 : NATIVE_W - 12 - cardW;
+      const y = 50;
+      return { seat: idx, player: p, x, y, w: cardW, h: cardH, cx: x + cardW / 2, cy: y + cardH / 2 };
+    }
+    // 3-4 players: 4 corners framing central roulette ring
+    const isLeft = idx === 0 || idx === 2;
+    const isTop = idx === 0 || idx === 1;
+    const x = isLeft ? 10 : NATIVE_W - 10 - cardW;
+    const y = isTop ? 27 : 109;
+    return { seat: idx, player: p, x, y, w: cardW, h: cardH, cx: x + cardW / 2, cy: y + cardH / 2 };
+  });
+
+  const hubCx = 160;
+  const hubCy = 96;
+  const winnerCard = seatCards[winnerSeat] ?? seatCards[0];
+  const targetWinnerAngle = Math.atan2(winnerCard.cy - hubCy, winnerCard.cx - hubCx);
+
+  // Precompute deterministic angle trajectory so the spinning shotgun eases smoothly into targetWinnerAngle!
+  const totalSpins = Math.PI * 2 * 5; // 5 full dramatic rotations before locking on winner
+  const startAngle = targetWinnerAngle - totalSpins;
+
+  const frames: GifFrameInput[] = [];
+
+  for (let f = 0; f < totalFrames; f++) {
+    let s = staticBg.clone();
+
+    const activeSeat = timeline[f];
+    const isBoot = f < 22;
+    const isLocked = f >= lockFrame;
+    const isImpact = f >= lockFrame && f < lockFrame + 6;
+    const isNearMiss = f >= 94 && f < lockFrame;
+
+    // Animated top header separator line + chasing CRT lamps
+    const headerAccent: RGBA = isLocked
+      ? COL_CRT_GREEN
+      : isNearMiss
+        ? COL_DANGER_RED
+        : f % 6 < 3
+          ? COL_AMBER
+          : COL_CRT_CYAN;
+    s.fillRect(0, 20, NATIVE_W, 1, headerAccent);
+    for (let lx = 8; lx < NATIVE_W - 8; lx += 16) {
+      const lit = ((Math.floor(f / 2) + Math.floor(lx / 16)) % 4) === 0;
+      const lampCol: RGBA = isLocked
+        ? COL_CRT_GREEN
+        : lit
+          ? isNearMiss
+            ? COL_DANGER_RED
+            : COL_AMBER
+          : [34, 44, 54, 255];
+      s.fillRect(lx, 22, 4, 2, lampCol);
+    }
+
+    // Center roulette radar ring
+    const ringRadius = isLocked ? 36 + Math.round(Math.sin((f - lockFrame) * 0.28) * 2) : 34;
+    drawPixelRing(s, hubCx, hubCy, ringRadius, isLocked ? COL_CRT_GREEN : [54, 72, 90, 255], 1, 36);
+    drawPixelRing(s, hubCx, hubCy, 24, isNearMiss ? COL_DANGER_RED : [34, 48, 62, 255], 1, 24);
+
+    // Crosshair ticks around center hub
+    const tickCol: RGBA = isLocked ? COL_CRT_GREEN : COL_AMBER;
+    s.fillRect(hubCx - 42, hubCy, 6, 1, tickCol);
+    s.fillRect(hubCx + 37, hubCy, 6, 1, tickCol);
+    s.fillRect(hubCx, hubCy - 42, 1, 6, tickCol);
+    s.fillRect(hubCx, hubCy + 37, 1, 6, tickCol);
+
+    // Compute eased slide-in for Act 1 (Frames 4..18)
+    const slideT = isBoot ? Math.max(0, Math.min(1, (f - 4) / 14)) : 1;
+    const easeOut = 1 - Math.pow(1 - slideT, 3);
+
+    // Draw all player dossier cards
+    for (const c of seatCards) {
+      const isLeft = c.cx < hubCx;
+      const slideOffset = Math.round((1 - easeOut) * (isLeft ? -110 : 110));
+      const x = c.x + slideOffset;
+      const y = c.y;
+
+      const isHighlighted = activeSeat === c.seat;
+      const isWinnerLocked = isLocked && c.seat === winnerSeat;
+      const isLoserDimmed = isLocked && c.seat !== winnerSeat;
+
+      const borderCol: RGBA = isWinnerLocked
+        ? f % 6 < 3
+          ? COL_CRT_GREEN
+          : COL_AMBER
+        : isHighlighted
+          ? isNearMiss
+            ? COL_DANGER_RED
+            : COL_AMBER
+          : isLoserDimmed
+            ? [32, 38, 46, 255]
+            : COL_BORDER_STEEL;
+
+      const bgCol: RGBA = isWinnerLocked
+        ? [14, 34, 22, 246]
+        : isHighlighted
+          ? [28, 24, 12, 242]
+          : isLoserDimmed
+            ? [8, 10, 14, 232]
+            : [10, 14, 20, 236];
+
+      s.drawPanel(x, y, c.w, c.h, {
+        bg: bgCol,
+        border: borderCol,
+        accent: isWinnerLocked ? COL_AMBER : isHighlighted ? COL_CRT_GREEN : undefined,
+      });
+
+      if (isHighlighted || isWinnerLocked) {
+        // Outer neon spotlight frame
+        s.strokeRect(
+          x - 2,
+          y - 2,
+          c.w + 4,
+          c.h + 4,
+          isWinnerLocked ? COL_CRT_GREEN : isNearMiss ? COL_DANGER_RED : COL_AMBER,
+          1
+        );
+      }
+
+      const portrait = getFighterPortrait(sprites, state, c.seat, false, isHighlighted);
+      const tier = getRankTierById(c.player.rankTierId ?? 1);
+      const tierBadge = sprites[tier.spriteKey];
+
+      if (n <= 2) {
+        const pSize = 42;
+        const px = x + Math.floor((c.w - pSize) / 2);
+        const py = y + 10;
+        s.fillRect(px - 1, py - 1, pSize + 2, pSize + 2, [6, 9, 13, 255]);
+        if (portrait) s.blitScaled(portrait, px, py, pSize, pSize);
+        s.strokeRect(px - 1, py - 1, pSize + 2, pSize + 2, borderCol, 1);
+        if (tierBadge) s.blitScaled(tierBadge, x + 5, y + 5, 11, 11);
+
+        s.text(
+          truncatePixelText(c.player.name.toUpperCase(), c.w - 10, 1),
+          x + Math.floor(c.w / 2),
+          y + 58,
+          isWinnerLocked ? COL_AMBER : isLoserDimmed ? COL_MUTED : COL_WHITE,
+          { align: 'center' }
+        );
+        const subLabel = isWinnerLocked
+          ? 'ĐI TRƯỚC!'
+          : isHighlighted
+            ? 'ĐANG NHẮM...'
+            : `GHẾ #${c.seat + 1}`;
+        s.text(
+          subLabel,
+          x + Math.floor(c.w / 2),
+          y + 73,
+          isWinnerLocked ? COL_CRT_GREEN : isHighlighted ? COL_AMBER : COL_MUTED,
+          { align: 'center' }
+        );
+      } else {
+        const pSize = 30;
+        const px = x + 6;
+        const py = y + 15;
+        s.fillRect(px - 1, py - 1, pSize + 2, pSize + 2, [6, 9, 13, 255]);
+        if (portrait) s.blitScaled(portrait, px, py, pSize, pSize);
+        s.strokeRect(px - 1, py - 1, pSize + 2, pSize + 2, borderCol, 1);
+
+        s.text(
+          truncatePixelText(c.player.name.toUpperCase(), c.w - 44, 1),
+          x + 41,
+          y + 15,
+          isWinnerLocked ? COL_AMBER : isLoserDimmed ? COL_MUTED : COL_WHITE
+        );
+        if (tierBadge) s.blitScaled(tierBadge, x + 41, y + 29, 10, 10);
+        const statusTag = isWinnerLocked
+          ? 'ĐI TRƯỚC!'
+          : isHighlighted
+            ? 'NHẮM!'
+            : `GHẾ #${c.seat + 1}`;
+        s.text(
+          statusTag,
+          x + 54,
+          y + 31,
+          isWinnerLocked ? COL_CRT_GREEN : isHighlighted ? COL_AMBER : COL_MUTED
+        );
+      }
+
+      if (isLoserDimmed) {
+        s.fillRect(x, y, c.w, c.h, [4, 6, 10, 128]);
+      }
+    }
+
+    // Laser pointer beam from center hub to active target seat
+    if (activeSeat >= 0) {
+      const targetC = seatCards[activeSeat];
+      if (targetC) {
+        const laserCol: RGBA = isLocked
+          ? COL_CRT_GREEN
+          : isNearMiss
+            ? COL_DANGER_RED
+            : [255, 194, 58, 190];
+        drawPixelLine(s, hubCx, hubCy, targetC.cx, targetC.cy, laserCol, isLocked ? 2 : 1);
+        if (sprites.vfx_scan_reticle) {
+          const retScale = isLocked ? 0.95 : isNearMiss ? 0.85 : 0.72;
+          s.blitCentered(sprites.vfx_scan_reticle, targetC.cx, targetC.cy, retScale);
+        }
+      }
+    }
+
+    // Center spinning Shotgun Barrel (Act 2..4)
+    if (!isBoot && sprites.shotgun_right) {
+      let gunAngle = targetWinnerAngle;
+      if (!isLocked) {
+        // Cubic ease-out spin from frame 22..106 so barrel decelerates right into winner!
+        const spinT = Math.max(0, Math.min(1, (f - 22) / (lockFrame - 22)));
+        const easedSpin = 1 - Math.pow(1 - spinT, 3);
+        gunAngle = startAngle + totalSpins * easedSpin;
+      } else if (f < lockFrame + 6) {
+        // Tiny recoil kick on lock-on
+        gunAngle = targetWinnerAngle + (f % 2 === 0 ? 0.08 : -0.05);
+      }
+      s.blitCenteredRotated(sprites.shotgun_right, hubCx, hubCy, gunAngle, 0.72);
+    } else if (isBoot && sprites.vfx_scan_reticle) {
+      const bootSpin = (f / 22) * Math.PI * 2;
+      s.blitCenteredRotated(sprites.vfx_scan_reticle, hubCx, hubCy, bootSpin, 1.1);
+    }
+
+    // Expanding shockwave + crisp spark burst right when roulette locks onto winner!
+    if (isLocked && f < lockFrame + 22) {
+      const age = f - lockFrame;
+      drawPixelRing(s, hubCx, hubCy, 14 + age * 4, COL_CRT_GREEN, 2, 28);
+      drawPixelRing(s, winnerCard.cx, winnerCard.cy, 12 + age * 3, COL_AMBER, 1, 20);
+      for (let sp = 0; sp < 10; sp++) {
+        const a = (sp / 10) * Math.PI * 2 + age * 0.14;
+        const dist = 10 + age * 2.4;
+        const sx = Math.round(winnerCard.cx + Math.cos(a) * dist);
+        const sy = Math.round(winnerCard.cy + Math.sin(a) * dist);
+        s.fillRect(sx, sy, 2, 2, sp % 2 === 0 ? COL_AMBER : COL_CRT_GREEN);
+      }
+    }
+
+    // Hero Starter Reveal Banner (Act 4, Frames 110..143)
+    if (f >= lockFrame + 4) {
+      const bannerW = 228;
+      const bannerH = 26;
+      const bx = Math.floor((NATIVE_W - bannerW) / 2);
+      const by = n <= 2 ? 148 : 146;
+      s.drawPanel(bx, by, bannerW, bannerH, {
+        bg: [8, 22, 14, 248],
+        border: f % 6 < 3 ? COL_CRT_GREEN : COL_AMBER,
+        accent: COL_AMBER,
+      });
+      s.text('NGƯỜI ĐI LƯỢT ĐẦU TIÊN', 160, by + 4, COL_AMBER, { align: 'center' });
+      s.text(
+        truncatePixelText(winner.name.toUpperCase(), bannerW - 14, 1),
+        160,
+        by + 15,
+        COL_CRT_GREEN,
+        { align: 'center' }
+      );
+    }
+
+    // Bottom suspense progress bar & ticker
+    if (!isLocked) {
+      const barW = 140;
+      const barX = Math.floor((NATIVE_W - barW) / 2);
+      const barY = 171;
+      const pct = Math.max(0, Math.min(1, f / lockFrame));
+      s.fillRect(barX, barY, barW, 4, [16, 22, 30, 240]);
+      s.fillRect(barX, barY, Math.round(barW * pct), 4, isNearMiss ? COL_DANGER_RED : COL_AMBER);
+    }
+
+    const tickerText = isBoot
+      ? 'KHỞI ĐỘNG BÀN QUAY CHỌN NGƯỜI KHAI HỎA...'
+      : !isLocked
+        ? isNearMiss
+          ? 'SẮP DỪNG! AI SẼ LÀ NGƯỜI CẦM SÚNG ĐẦU TIÊN?'
+          : 'ĐANG QUAY NGẪU NHIÊN NGƯỜI ĐI TRƯỚC...'
+        : `${winner.name.toUpperCase()} ĐI TRƯỚC! CHUẨN BỊ NẠP ĐẠN HIỆP 1...`;
+    drawBottomTicker(s, tickerText, isLocked ? COL_CRT_GREEN : isNearMiss ? COL_DANGER_RED : COL_AMBER);
+
+    // Act 1 Blast-door steel shutter opening (Frames 0..15)
+    if (f < 16) {
+      const openPct = f / 15;
+      const shutterH = Math.round((NATIVE_H / 2) * (1 - openPct * openPct));
+      if (shutterH > 0) {
+        s.fillRect(0, 0, NATIVE_W, shutterH, [12, 16, 22, 255]);
+        s.fillRect(0, shutterH - 2, NATIVE_W, 2, COL_AMBER);
+        s.fillRect(0, NATIVE_H - shutterH, NATIVE_W, shutterH, [12, 16, 22, 255]);
+        s.fillRect(0, NATIVE_H - shutterH, NATIVE_W, 2, COL_AMBER);
+      }
+    }
+
+    // Impact phosphor flash & 4-frame camera shake right on lock-on!
+    if (isImpact) {
+      const flashAlpha = Math.max(0, 125 - (f - lockFrame) * 24);
+      if (flashAlpha > 0) {
+        s.fillRect(0, 0, NATIVE_W, NATIVE_H, [180, 255, 200, flashAlpha]);
+      }
+      if (f < lockFrame + 4) {
+        const amp = 4 - (f - lockFrame);
+        s = s.shifted(f % 2 === 0 ? -amp : amp, f % 2 === 0 ? amp : -amp);
+      }
+    }
+
+    s.applyCrtScanlines(24);
+    frames.push({ surface: s, delayMs: FRAME_MS_ACTION });
+  }
+
+  return {
+    buffer: encodeAnimatedGif(frames, GIF_PLAY_ONCE, OUTPUT_SCALE),
+    filename: `first_turn_${state.matchId}_${state.lastVisual.seq}.gif`,
+    isAnimated: true,
+    loops: false,
+    width: NATIVE_W * OUTPUT_SCALE,
+    height: NATIVE_H * OUTPUT_SCALE,
+    frameCount: frames.length,
+    fps: Math.round(1000 / FRAME_MS_ACTION),
+    durationMs: sumFrameDuration(frames),
+    sfxSyncOffsetMs: lockFrame * FRAME_MS_ACTION,
+  };
+}
+
 /**
  * Renders a crisp, instant (~12ms) static 640x400 PNG snapshot of the current settled combat board.
  * Swapping a finished play-once GIF to this PNG when unlocking controls permanently prevents Discord
@@ -2361,6 +2804,8 @@ export function renderGameBoard(
   }
 
   switch (state.lastVisual.kind) {
+    case 'first_turn':
+      return renderFirstTurnRouletteGif(sprites, state);
     case 'fire_live':
       return renderFireLiveGif(sprites, state);
     case 'fire_blank':

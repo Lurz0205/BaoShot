@@ -508,7 +508,7 @@ export class GameSessionManager {
           return;
         }
 
-        // kind === 'reload_rack'
+        // kind === 'reload_rack' | 'start_match_reload'
         this.voice.prefetchTts(state.guildId, transRes.ttsNarration, state.matchId, transRes.voiceCue);
         const { payload, media } = this.buildPayloadWithMeta(state, true);
         const ok = await this.replaceBoardMessage(session, payload, media.isAnimated);

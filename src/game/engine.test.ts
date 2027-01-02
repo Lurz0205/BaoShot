@@ -55,6 +55,11 @@ function startSoloMatch(
   assert.equal(readyRes.ok, true);
   assert.equal(state.phase, 'playing');
   assert.equal(getReadyCount(state), 2);
+  assert.equal(state.lastVisual.kind, 'first_turn');
+  if (state.pendingTransition?.kind === 'start_match_reload') {
+    const stage2 = applyPendingTransition(state, rng);
+    assert.equal(stage2.ok, true);
+  }
   return { state, readyRes };
 }
 
@@ -90,9 +95,16 @@ test('Pre-game PvP lobby requires both players to enter name and ready (0/2 -> 1
   const r2 = setPlayerNameAndReady(state, 'u2', 'Trùm Bình', rng);
   assert.equal(r2.ok, true);
   assert.equal(state.phase, 'playing');
-  assert.equal(r2.soundEffect, 'reload');
-  assert.ok(r2.voiceCue?.clipId, 'Match start must attach zero-lag pre-baked voice clip');
+  assert.equal(state.lastVisual.kind, 'first_turn');
+  assert.equal(r2.hasPendingTransition, true);
+  assert.equal(state.pendingTransition?.kind, 'start_match_reload');
   assert.equal(state.chamber.length, state.rackLiveTotal + state.rackBlankTotal);
+
+  const stage2 = applyPendingTransition(state, rng);
+  assert.equal(stage2.ok, true);
+  assert.equal(state.lastVisual.kind, 'reload');
+  assert.equal(stage2.soundEffect, 'reload');
+  assert.ok(stage2.voiceCue?.clipId, 'Match start Stage 2 must attach zero-lag pre-baked voice clip');
 });
 
 test('Last shell in rack queues Reload Shuffle cutscene via applyPendingTransition', () => {
@@ -213,7 +225,10 @@ test('Multiplayer 3-4 player mode supports early start, targeted shooting, elimi
   const startRes = startMultiMatchNow(state, 'u1', rng);
   assert.equal(startRes.ok, true);
   assert.equal(state.phase, 'playing');
+  assert.equal(state.lastVisual.kind, 'first_turn');
   assert.equal(state.players.length, 3, 'Empty 4th seat trimmed on early start');
+  assert.equal(applyPendingTransition(state, rng).ok, true);
+  assert.equal(state.lastVisual.kind, 'reload');
 
   // Seat 0 shoots Seat 2 specifically (fatal) -> Seat 2 eliminated, Seat 0 & Seat 1 continue!
   state.currentTurn = 0;

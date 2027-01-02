@@ -18,6 +18,7 @@ import type { VoiceSfxManager } from '../../bot/voice-sfx';
 import {
   NIN_WINDOW_MS,
   addBotToVitNoLobby,
+  buildDealIntroResult,
   createVitNoMatch,
   decideVitNoBotAction,
   drawCardFromDeck,
@@ -1497,6 +1498,14 @@ export class VitNoSessionManager {
     //    before unlocking buttons, starting the 10s Nín! countdown, or letting Bot Vịt act!
     await this.waitForGifAndVoice(state, media, firedAudio);
     if (!this.byMatchId.has(state.matchId) || state.phase !== 'playing') return;
+
+    // 6.5) Stage 1 -> Stage 2 intro transition: right after the 7.2s First-Turn Roulette GIF finishes,
+    //      immediately launch the 20fps Deal Cards GIF + deal SFX + starter TTS, then hand out Private Hands!
+    if (res.followUpDeal) {
+      const dealRes = buildDealIntroResult(state);
+      await this.processActionResult(session, dealRes, opts);
+      return;
+    }
 
     // 7) Schedule 10s Nín! window AFTER the play_card GIF + SFX finish cleanly!
     //    (If someone ALREADY pressed Nín! during the animation, skip the timer so the queued Nín! runs next!)

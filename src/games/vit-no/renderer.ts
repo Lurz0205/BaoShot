@@ -19,6 +19,8 @@ import {
 const NATIVE_W = 320;
 const NATIVE_H = 200;
 const OUTPUT_SCALE = 2; // 320x200 -> 640x400 nearest-neighbor crisp pixels!
+const FRAME_MS = 50; // True 20 FPS across ALL Vịt Nổ animations!
+const GIF_FPS = 20;
 const GIF_PLAY_ONCE = -1;
 const GIF_LOOP_FOREVER = 0;
 
@@ -46,6 +48,107 @@ export interface RenderedVitMedia {
   durationMs: number;
   /** Exact ms offset from GIF frame 0 to the visual impact frame for SFX sync */
   sfxSyncOffsetMs: number;
+  fps?: number;
+  frameCount?: number;
+}
+
+function drawPixelLine(
+  surface: PixelSurface,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  color: RGBA,
+  thickness = 1
+): void {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const steps = Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(dy))));
+  const half = Math.floor(thickness / 2);
+  for (let i = 0; i <= steps; i++) {
+    const px = Math.round(x0 + (dx * i) / steps);
+    const py = Math.round(y0 + (dy * i) / steps);
+    if (thickness <= 1) {
+      surface.setPixel(px, py, color);
+    } else {
+      surface.fillRect(px - half, py - half, thickness, thickness, color);
+    }
+  }
+}
+
+function drawPixelRing(
+  surface: PixelSurface,
+  cx: number,
+  cy: number,
+  radius: number,
+  color: RGBA,
+  dotSize = 1,
+  segments = 28
+): void {
+  for (let i = 0; i < segments; i++) {
+    const a = (i / segments) * Math.PI * 2;
+    const px = Math.round(cx + Math.cos(a) * radius);
+    const py = Math.round(cy + Math.sin(a) * radius);
+    if (dotSize <= 1) {
+      surface.setPixel(px, py, color);
+    } else {
+      surface.fillRect(px, py, dotSize, dotSize, color);
+    }
+  }
+}
+
+function drawPixelBolt(
+  surface: PixelSurface,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  color: RGBA,
+  jitterSeed: number,
+  segments = 5
+): void {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const len = Math.max(1, Math.hypot(dx, dy));
+  const nx = -dy / len;
+  const ny = dx / len;
+  let px = x0;
+  let py = y0;
+  for (let i = 1; i <= segments; i++) {
+    const t = i / segments;
+    const offset =
+      i === segments
+        ? 0
+        : Math.sin(i * 2.7 + jitterSeed * 1.9) * 8;
+    const nxP = Math.round(x0 + dx * t + nx * offset);
+    const nyP = Math.round(y0 + dy * t + ny * offset);
+    drawPixelLine(surface, px, py, nxP, nyP, color, 2);
+    drawPixelLine(surface, px, py, nxP, nyP, COL_WHITE, 1);
+    px = nxP;
+    py = nyP;
+  }
+}
+
+function drawPixelDisc(
+  surface: PixelSurface,
+  cx: number,
+  cy: number,
+  radius: number,
+  color: RGBA
+): void {
+  const r2 = radius * radius;
+  for (let dy = -radius; dy <= radius; dy++) {
+    for (let dx = -radius; dx <= radius; dx++) {
+      if (dx * dx + dy * dy <= r2) {
+        surface.setPixel(cx + dx, cy + dy, color);
+      }
+    }
+  }
+}
+
+function easeOutCubic(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return 1 - Math.pow(1 - c, 3);
 }
 
 function getSharedAvatar(avatarSprites: SpriteLibrary, spriteKey: string) {
@@ -73,6 +176,15 @@ function getSeatBoxPos(state: VitNoState, seat: number): { x: number; y: number;
 function getSeatCenter(state: VitNoState, seat: number): { cx: number; cy: number } {
   const b = getSeatBoxPos(state, Math.max(0, Math.min(state.players.length - 1, seat)));
   return { cx: Math.round(b.x + b.w / 2), cy: Math.round(b.y + b.h / 2) };
+}
+
+function getNextAliveSeatForVisual(state: VitNoState, fromSeat: number): number {
+  const n = state.players.length;
+  for (let step = 1; step <= n; step++) {
+    const idx = (((fromSeat + step * state.direction) % n) + n) % n;
+    if (state.players[idx]?.alive) return idx;
+  }
+  return (fromSeat + 1) % Math.max(1, n);
 }
 
 function drawTopBar(surface: PixelSurface, state: VitNoState, overrideDeckCount?: number): void {
@@ -196,12 +308,19 @@ function drawAllPlayersStrip(
     overrideCounts?: number[];
     flashSeat?: number;
     flashColor?: RGBA;
+    secondaryFlashSeat?: number;
+    secondaryFlashColor?: RGBA;
   }
 ): void {
   state.players.forEach((p) => {
     const pos = getSeatBoxPos(state, p.seat);
     const isTurn = state.phase === 'playing' && state.currentTurn === p.seat;
-    const flash = opts?.flashSeat === p.seat ? (opts.flashColor ?? COL_GREEN) : undefined;
+    let flash: RGBA | undefined;
+    if (opts?.flashSeat === p.seat) {
+      flash = opts.flashColor ?? COL_GREEN;
+    } else if (opts?.secondaryFlashSeat === p.seat) {
+      flash = opts.secondaryFlashColor ?? COL_RED;
+    }
     drawPlayerMiniCard(
       surface,
       vitSprites,
@@ -225,6 +344,8 @@ function buildBaseTableFrame(
   opts?: {
     hideCenterMascot?: boolean;
     hideDiscardTop?: boolean;
+    hideDrawPile?: boolean;
+    deckOffsetY?: number;
     bannerText?: string;
     bannerColor?: RGBA;
     tickerText?: string;
@@ -233,6 +354,8 @@ function buildBaseTableFrame(
     overrideDeckCount?: number;
     flashSeat?: number;
     flashColor?: RGBA;
+    secondaryFlashSeat?: number;
+    secondaryFlashColor?: RGBA;
   }
 ): PixelSurface {
   const surface = new PixelSurface(NATIVE_W, NATIVE_H, [10, 14, 18, 255]);
@@ -245,6 +368,8 @@ function buildBaseTableFrame(
     overrideCounts: opts?.overrideCounts,
     flashSeat: opts?.flashSeat,
     flashColor: opts?.flashColor,
+    secondaryFlashSeat: opts?.secondaryFlashSeat,
+    secondaryFlashColor: opts?.secondaryFlashColor,
   });
 
   const prob = getBombDrawProbability(state);
@@ -252,29 +377,32 @@ function buildBaseTableFrame(
   const hasBottomRow = state.players.length > 3;
   const centerY = hasBottomRow ? 99 : 112;
 
-  // --- LEFT CENTER: Draw Pile (native crisp 52x68 card!) ---
+  // --- LEFT CENTER: Draw Pile (native crisp 58x68 card!) ---
   const deckX = 36;
-  const deckY = centerY - Math.floor(CARD_H / 2);
-  const layers = Math.min(3, Math.max(1, Math.ceil(deckSize / 12)));
-  for (let l = layers; l >= 1; l--) {
-    surface.fillRect(deckX - l * 2, deckY + l * 2, CARD_W, CARD_H, [16, 20, 26, 230]);
-    surface.strokeRect(deckX - l * 2, deckY + l * 2, CARD_W, CARD_H, [86, 102, 114, 255], 1);
-  }
-
-  const topDeckSprite = prob.topIsFaceUpVitDen
-    ? vitSprites.card_vit_den
-    : vitSprites.card_back;
-  if (deckSize > 0 && topDeckSprite) {
-    surface.blit(topDeckSprite, deckX, deckY);
-    if (prob.topIsFaceUpVitDen) {
-      surface.strokeRect(deckX - 2, deckY - 2, CARD_W + 4, CARD_H + 4, COL_GREEN, 1);
+  const deckY = centerY - Math.floor(CARD_H / 2) + (opts?.deckOffsetY ?? 0);
+  if (!opts?.hideDrawPile) {
+    const layers = Math.min(3, Math.max(1, Math.ceil(deckSize / 12)));
+    for (let l = layers; l >= 1; l--) {
+      surface.fillRect(deckX - l * 2, deckY + l * 2, CARD_W, CARD_H, [16, 20, 26, 230]);
+      surface.strokeRect(deckX - l * 2, deckY + l * 2, CARD_W, CARD_H, [86, 102, 114, 255], 1);
     }
-  } else {
-    surface.strokeRect(deckX, deckY, CARD_W, CARD_H, COL_MUTED, 1);
+
+    const topDeckSprite = prob.topIsFaceUpVitDen
+      ? vitSprites.card_vit_den
+      : vitSprites.card_back;
+    if (deckSize > 0 && topDeckSprite) {
+      surface.blit(topDeckSprite, deckX, deckY);
+      if (prob.topIsFaceUpVitDen) {
+        surface.strokeRect(deckX - 2, deckY - 2, CARD_W + 4, CARD_H + 4, COL_GREEN, 1);
+      }
+    } else {
+      surface.strokeRect(deckX, deckY, CARD_W, CARD_H, COL_MUTED, 1);
+    }
   }
 
   // Deck badge + Danger probability meter
-  surface.text(`RÚT (${deckSize})`, deckX + CARD_W / 2, deckY - 9, COL_GOLD, {
+  const labelBaseY = centerY - Math.floor(CARD_H / 2);
+  surface.text(`RÚT (${deckSize})`, deckX + CARD_W / 2, labelBaseY - 9, COL_GOLD, {
     align: 'center',
   });
   const vitDenIdx = state.vitDenFaceUp ? state.deck.indexOf('vit_den') : -1;
@@ -286,14 +414,14 @@ function buildBaseTableFrame(
   surface.text(
     deckLabel,
     deckX + CARD_W / 2,
-    deckY + CARD_H + 3,
+    labelBaseY + CARD_H + 3,
     prob.percent >= 45 || prob.topIsFaceUpVitDen ? COL_RED : vitDenIdx > 0 ? COL_GREEN : COL_WHITE,
     { align: 'center' }
   );
 
-  // --- RIGHT CENTER: Discard Pile (native crisp 52x68 card!) ---
+  // --- RIGHT CENTER: Discard Pile ---
   const discX = NATIVE_W - 36 - CARD_W;
-  const discY = deckY;
+  const discY = labelBaseY;
   surface.text('CHỒNG BỎ', discX + CARD_W / 2, discY - 9, COL_MUTED, { align: 'center' });
   const topDiscard = opts?.hideDiscardTop
     ? state.discardPile[state.discardPile.length - 2]
@@ -343,7 +471,7 @@ function buildBaseTableFrame(
   }
 
   if (opts?.bannerText) {
-    const bw = 186;
+    const bw = 204;
     const bx = Math.floor((NATIVE_W - bw) / 2);
     const by = hasBottomRow ? 53 : 55;
     surface.fillRect(bx, by, bw, 14, [10, 12, 18, 244]);
@@ -366,8 +494,360 @@ function buildBaseTableFrame(
 }
 
 /**
- * Crisp animated DEALING CARDS GIF when a new match starts!
- * Cards visibly fly out from the Draw Pile to EVERY seated player while their hand counters tick up!
+ * Deterministic suspenseful roulette seat schedule from Frame 22..105 that ALWAYS ends
+ * with a dramatic near-miss on the seat before `winnerSeat`, then snaps onto `winnerSeat` at Frame 106!
+ */
+function buildVitRouletteTimeline(playerCount: number, winnerSeat: number): number[] {
+  const n = Math.max(2, playerCount);
+  const lockFrame = 106;
+  const stepDurations = [
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    3, 3, 3, 3, 3, 3,
+    4, 4, 4, 5, 5, 6, 8, 11,
+  ];
+  const totalSteps = stepDurations.length;
+  const startSeat = (((winnerSeat - totalSteps) % n) + n) % n;
+
+  const timeline: number[] = new Array(144).fill(winnerSeat);
+  for (let f = 0; f < 22; f++) timeline[f] = -1;
+  let cursor = 22;
+  for (let s = 0; s < totalSteps; s++) {
+    const seat = (startSeat + s) % n;
+    for (let k = 0; k < stepDurations[s] && cursor < lockFrame; k++) {
+      timeline[cursor++] = seat;
+    }
+  }
+  for (let f = lockFrame; f < 144; f++) timeline[f] = winnerSeat;
+  return timeline;
+}
+
+/**
+ * 20 FPS (144 frames × 50ms = 7.20s) CINEMATIC RETRO NEON DUCK-CASINO FIRST-TURN ROULETTE!
+ * Act 1 (0..21):    Arcade velvet curtain reveal & 2..6 player seat showcase
+ * Act 2 (22..65):   Turbo golden spotlight + spinning Vịt Nổ wheel + chasing neon bulbs
+ * Act 3 (66..105):  Dramatic slowdown + heart-stopping near-miss hold
+ * Act 4 (106..143): Impact flash, shake, pixel confetti explosion & glowing starter hero reveal!
+ */
+function renderFirstTurnRouletteGif(
+  vitSprites: SpriteLibrary,
+  sharedSprites: SpriteLibrary,
+  state: VitNoState
+): RenderedVitMedia {
+  const totalFrames = 144; // 144 × 50ms = 7,200ms @ 20 FPS
+  const lockFrame = 106;
+  const winnerSeat = state.currentTurn;
+  const winner = state.players[winnerSeat] ?? state.players[0];
+  const n = state.players.length;
+  const timeline = buildVitRouletteTimeline(n, winnerSeat);
+
+  // Pre-build static neon duck-casino stage backdrop once for blazing-fast GIF delta encoding!
+  const staticBg = new PixelSurface(NATIVE_W, NATIVE_H, [12, 10, 18, 255]);
+  if (vitSprites.bg_vitno_lobby) {
+    staticBg.blit(vitSprites.bg_vitno_lobby, 0, 0, [130, 130, 145, 255]);
+  }
+  staticBg.fillRect(0, 0, NATIVE_W, NATIVE_H, [8, 10, 16, 155]);
+
+  // Static top neon header bar
+  staticBg.fillRect(0, 0, NATIVE_W, 18, [10, 12, 20, 248]);
+  staticBg.text('VỊT NỔ · QUAY NGƯỜI ĐI TRƯỚC', 8, 5, COL_GOLD);
+  const bombs = Math.max(1, n - 1);
+  staticBg.text(`${n} NGƯỜI · ${bombs} BOM`, NATIVE_W - 8, 5, COL_CYAN, { align: 'right' });
+
+  // Compute symmetrical seat positions around central roulette hub (160, 100) for 2..6 players!
+  const hubCx = 160;
+  const hubCy = n > 3 ? 100 : 102;
+  const seatCards = state.players.map((p, idx) => {
+    if (n <= 3) {
+      const cardW = n === 2 ? 96 : 92;
+      const cardH = 38;
+      const gap = n === 2 ? 84 : 10;
+      const totalW = n * cardW + (n - 1) * gap;
+      const x = Math.floor((NATIVE_W - totalW) / 2) + idx * (cardW + gap);
+      const y = 26;
+      return { seat: idx, player: p, x, y, w: cardW, h: cardH, cx: x + cardW / 2, cy: y + cardH / 2 };
+    }
+    // 4..6 players: crisp top row (0..2) and bottom row (3..5) framing central spotlight!
+    const isBottom = idx >= 3;
+    const rowCount = isBottom ? n - 3 : 3;
+    const col = isBottom ? idx - 3 : idx;
+    const cardW = 94;
+    const cardH = 32;
+    const gap = 8;
+    const totalW = rowCount * cardW + Math.max(0, rowCount - 1) * gap;
+    const x = Math.floor((NATIVE_W - totalW) / 2) + col * (cardW + gap);
+    const y = isBottom ? 144 : 24;
+    return { seat: idx, player: p, x, y, w: cardW, h: cardH, cx: x + cardW / 2, cy: y + cardH / 2 };
+  });
+
+  const winnerCard = seatCards[winnerSeat] ?? seatCards[0];
+  const targetWinnerAngle = Math.atan2(winnerCard.cy - hubCy, winnerCard.cx - hubCx);
+  const totalSpins = Math.PI * 2 * 5;
+  const startAngle = targetWinnerAngle - totalSpins;
+
+  // Deterministic pixel confetti particles for Act 4 celebration
+  const confettiPalette: RGBA[] = [COL_GOLD, COL_GREEN, COL_CYAN, COL_ORANGE, COL_PURPLE, COL_RED];
+  const confetti = Array.from({ length: 24 }, (_, i) => ({
+    angle: (i / 24) * Math.PI * 2 + (i % 3) * 0.12,
+    speed: 1.6 + (i % 5) * 0.65,
+    color: confettiPalette[i % confettiPalette.length],
+    size: i % 3 === 0 ? 3 : 2,
+  }));
+
+  const frames: GifFrameInput[] = [];
+
+  for (let f = 0; f < totalFrames; f++) {
+    let s = staticBg.clone();
+
+    const activeSeat = timeline[f];
+    const isBoot = f < 22;
+    const isLocked = f >= lockFrame;
+    const isImpact = f >= lockFrame && f < lockFrame + 6;
+    const isNearMiss = f >= 94 && f < lockFrame;
+
+    // Animated casino marquee lights along top border
+    const lineCol: RGBA = isLocked
+      ? COL_GREEN
+      : isNearMiss
+        ? COL_RED
+        : f % 6 < 3
+          ? COL_GOLD
+          : COL_ORANGE;
+    s.fillRect(0, 18, NATIVE_W, 1, lineCol);
+    for (let lx = 6; lx < NATIVE_W - 6; lx += 14) {
+      const lit = (Math.floor(f / 2) + Math.floor(lx / 14)) % 3 === 0;
+      const bulb: RGBA = isLocked
+        ? (Math.floor(f / 3) + lx) % 2 === 0
+          ? COL_GOLD
+          : COL_GREEN
+        : lit
+          ? isNearMiss
+            ? COL_RED
+            : COL_GOLD
+          : [44, 34, 52, 255];
+      s.fillRect(lx, 20, 4, 2, bulb);
+    }
+
+    // Central spotlight wheel ring
+    const ringR = isLocked ? 34 + Math.round(Math.sin((f - lockFrame) * 0.3) * 2) : 32;
+    drawPixelRing(s, hubCx, hubCy, ringR, isLocked ? COL_GOLD : [96, 74, 48, 255], 1, 32);
+    drawPixelRing(s, hubCx, hubCy, 22, isNearMiss ? COL_RED : [64, 52, 78, 255], 1, 24);
+
+    // Pop-in easing for player seat medallions in Act 1
+    const popT = isBoot ? easeOutCubic((f - 5) / 14) : 1;
+
+    for (const c of seatCards) {
+      const slideY = Math.round((1 - popT) * (c.cy < hubCy ? -38 : 38));
+      const x = c.x;
+      const y = c.y + slideY;
+      const isHi = activeSeat === c.seat;
+      const isWin = isLocked && c.seat === winnerSeat;
+      const isDim = isLocked && c.seat !== winnerSeat;
+
+      const borderCol: RGBA = isWin
+        ? f % 6 < 3
+          ? COL_GOLD
+          : COL_GREEN
+        : isHi
+          ? isNearMiss
+            ? COL_RED
+            : COL_GOLD
+          : isDim
+            ? [42, 36, 48, 255]
+            : COL_BORDER;
+
+      const bgCol: RGBA = isWin
+        ? [18, 44, 28, 248]
+        : isHi
+          ? [42, 30, 12, 244]
+          : isDim
+            ? [10, 10, 16, 228]
+            : COL_PANEL;
+
+      s.drawPanel(x, y, c.w, c.h, {
+        bg: bgCol,
+        border: borderCol,
+        accent: isWin ? COL_GOLD : isHi ? COL_ORANGE : undefined,
+      });
+
+      if (isHi || isWin) {
+        s.strokeRect(
+          x - 2,
+          y - 2,
+          c.w + 4,
+          c.h + 4,
+          isWin ? COL_GREEN : isNearMiss ? COL_RED : COL_GOLD,
+          1
+        );
+      }
+
+      const avSize = c.h >= 36 ? 24 : 20;
+      const avX = x + 5;
+      const avY = y + Math.floor((c.h - avSize) / 2);
+      s.fillRect(avX - 1, avY - 1, avSize + 2, avSize + 2, [8, 10, 14, 255]);
+      const av = getSharedAvatar(sharedSprites, c.player.avatarSprite);
+      if (av) s.blitScaled(av, avX, avY, avSize, avSize);
+      s.strokeRect(avX - 1, avY - 1, avSize + 2, avSize + 2, borderCol, 1);
+
+      const tx = avX + avSize + 5;
+      const maxTw = c.w - avSize - 13;
+      s.text(
+        truncatePixelText(c.player.name.toUpperCase(), maxTw, 1),
+        tx,
+        y + (c.h >= 36 ? 7 : 5),
+        isWin ? COL_GOLD : isDim ? COL_MUTED : COL_WHITE
+      );
+      const sub = isWin
+        ? 'ĐI TRƯỚC!'
+        : isHi
+          ? isNearMiss
+            ? 'SẮP TRÚNG!'
+            : 'CHỌN...'
+          : `GHẾ #${c.seat + 1}`;
+      s.text(
+        sub,
+        tx,
+        y + (c.h >= 36 ? 21 : 18),
+        isWin ? COL_GREEN : isHi ? (isNearMiss ? COL_RED : COL_GOLD) : COL_MUTED
+      );
+
+      if (isDim) {
+        s.fillRect(x, y, c.w, c.h, [6, 6, 10, 125]);
+      }
+    }
+
+    // Golden neon spotlight beam from central wheel straight to active seat!
+    if (activeSeat >= 0) {
+      const targetC = seatCards[activeSeat];
+      if (targetC) {
+        const beamCol: RGBA = isLocked ? COL_GREEN : isNearMiss ? COL_RED : COL_GOLD;
+        drawPixelLine(s, hubCx, hubCy, targetC.cx, targetC.cy, beamCol, isLocked ? 2 : 1);
+      }
+    }
+
+    // Center spinning Vịt Nổ pointer emblem (Act 2..4)
+    if (!isBoot) {
+      let ptrAngle = targetWinnerAngle;
+      if (!isLocked) {
+        const spinT = Math.max(0, Math.min(1, (f - 22) / (lockFrame - 22)));
+        ptrAngle = startAngle + totalSpins * easeOutCubic(spinT);
+      }
+      // Pointer tip arrow extending from hub along ptrAngle
+      const tipX = Math.round(hubCx + Math.cos(ptrAngle) * 32);
+      const tipY = Math.round(hubCy + Math.sin(ptrAngle) * 32);
+      drawPixelLine(s, hubCx, hubCy, tipX, tipY, isLocked ? COL_GREEN : COL_GOLD, 3);
+      drawPixelDisc(s, tipX, tipY, 3, isLocked ? COL_GOLD : COL_RED);
+
+      const centerSpr = isLocked
+        ? vitSprites.duck_mascot_safe ?? vitSprites.duck_mascot_idle
+        : vitSprites.duck_mascot_idle;
+      if (centerSpr) {
+        const bob = isLocked ? Math.round(Math.sin((f - lockFrame) * 0.4) * 2) : 0;
+        s.blitCentered(centerSpr, hubCx, hubCy + bob, 0.85);
+      }
+    } else if (vitSprites.card_vit_no) {
+      const rot = (f / 22) * Math.PI * 2;
+      s.blitCenteredRotated(vitSprites.card_vit_no, hubCx, hubCy, rot, 0.68);
+    }
+
+    // Act 4 Confetti explosion & expanding shockwave rings right on winner lock-on!
+    if (isLocked) {
+      const age = f - lockFrame;
+      if (age < 20) {
+        drawPixelRing(s, hubCx, hubCy, 14 + age * 4, COL_GOLD, 2, 24);
+        drawPixelRing(s, winnerCard.cx, winnerCard.cy, 10 + age * 3, COL_GREEN, 1, 20);
+      }
+      for (const p of confetti) {
+        const dist = age * p.speed;
+        const px = Math.round(hubCx + Math.cos(p.angle) * dist);
+        const py = Math.round(hubCy + Math.sin(p.angle) * dist + age * age * 0.035);
+        if (px >= 0 && px < NATIVE_W && py >= 20 && py < NATIVE_H - 20) {
+          s.fillRect(px, py, p.size, p.size, p.color);
+        }
+      }
+
+      // Hero starter banner cleanly placed so it never covers winner medallion
+      if (age >= 4) {
+        const bw = 224;
+        const bh = 26;
+        const bx = Math.floor((NATIVE_W - bw) / 2);
+        const by = n <= 3 ? 142 : 87;
+        s.drawPanel(bx, by, bw, bh, {
+          bg: [12, 28, 20, 248],
+          border: f % 6 < 3 ? COL_GOLD : COL_GREEN,
+          accent: COL_GOLD,
+        });
+        s.text('NGƯỜI ĐI LƯỢT ĐẦU TIÊN', 160, by + 4, COL_GOLD, { align: 'center' });
+        s.text(
+          truncatePixelText(winner.name.toUpperCase(), bw - 14, 1),
+          160,
+          by + 15,
+          COL_GREEN,
+          { align: 'center' }
+        );
+      }
+    }
+
+    // Suspense progress gauge during spin
+    if (!isLocked) {
+      const barW = 148;
+      const barX = Math.floor((NATIVE_W - barW) / 2);
+      const barY = n <= 3 ? 168 : 138;
+      const pct = Math.max(0, Math.min(1, f / lockFrame));
+      s.fillRect(barX, barY, barW, 4, [20, 18, 28, 240]);
+      s.fillRect(barX, barY, Math.round(barW * pct), 4, isNearMiss ? COL_RED : COL_GOLD);
+    }
+
+    const tickerText = isBoot
+      ? 'MỞ MÀN SÒNG VỊT NỔ — CHUẨN BỊ QUAY LƯỢT ĐẦU...'
+      : !isLocked
+        ? isNearMiss
+          ? 'SẮP DỪNG RỒI! AI SẼ MỞ BÁT VÁN VỊT NỔ NÀY?'
+          : 'ĐANG QUAY NGẪU NHIÊN NGƯỜI ĐI TRƯỚC...'
+        : `${winner.name.toUpperCase()} ĐI TRƯỚC! CHUẨN BỊ CHIA BÀI...`;
+    drawBottomBar(s, tickerText, isLocked ? COL_GREEN : isNearMiss ? COL_RED : COL_GOLD);
+
+    // Act 1 Arcade red/gold velvet curtains sliding open left & right (Frames 0..16)
+    if (f < 17) {
+      const openPct = easeOutCubic(f / 16);
+      const cw = Math.round((NATIVE_W / 2) * (1 - openPct));
+      if (cw > 0) {
+        s.fillRect(0, 0, cw, NATIVE_H, [68, 14, 24, 255]);
+        s.fillRect(cw - 3, 0, 3, NATIVE_H, COL_GOLD);
+        s.fillRect(NATIVE_W - cw, 0, cw, NATIVE_H, [68, 14, 24, 255]);
+        s.fillRect(NATIVE_W - cw, 0, 3, NATIVE_H, COL_GOLD);
+      }
+    }
+
+    // Impact golden flash & crisp 4-frame camera shake!
+    if (isImpact) {
+      const alpha = Math.max(0, 130 - (f - lockFrame) * 24);
+      if (alpha > 0) s.fillRect(0, 0, NATIVE_W, NATIVE_H, [255, 236, 150, alpha]);
+      if (f < lockFrame + 4) {
+        const amp = 4 - (f - lockFrame);
+        s = s.shifted(f % 2 === 0 ? -amp : amp, f % 2 === 0 ? amp : -amp);
+      }
+    }
+
+    s.applyCrtScanlines(20);
+    frames.push({ surface: s, delayMs: FRAME_MS });
+  }
+
+  return {
+    buffer: encodeAnimatedGif(frames, GIF_PLAY_ONCE, OUTPUT_SCALE),
+    filename: `vitno_first_turn_${state.matchId}_${state.lastVisual.seq}.gif`,
+    isAnimated: true,
+    width: NATIVE_W * OUTPUT_SCALE,
+    height: NATIVE_H * OUTPUT_SCALE,
+    durationMs: totalFrames * FRAME_MS,
+    sfxSyncOffsetMs: lockFrame * FRAME_MS,
+    fps: GIF_FPS,
+    frameCount: totalFrames,
+  };
+}
+
+/**
+ * 20 FPS (36 frames × 50ms = 1,800ms) SILKY DEALING CARDS GIF!
+ * Cards arc smoothly from the Draw Pile to EVERY seated player with speed dots & ticking hand counts!
  */
 function renderDealGif(
   vitSprites: SpriteLibrary,
@@ -380,12 +860,12 @@ function renderDealGif(
   const hasBot = state.players.length > 3;
   const deckCx = 36 + Math.floor(CARD_W / 2);
   const deckCy = hasBot ? 99 : 112;
-  const totalFrames = 14;
+  const totalFrames = 36; // 36 × 50ms = 1,800ms @ 20fps
   const starter = state.players[state.currentTurn];
 
   for (let f = 0; f < totalFrames; f++) {
-    const isFinal = f >= 11;
-    const progress = Math.min(1, f / 10);
+    const isFinal = f >= 27;
+    const progress = Math.min(1, f / 26);
     const overrideCounts = state.players.map((p) =>
       isFinal ? p.hand.length : Math.min(p.hand.length, Math.round(p.hand.length * progress))
     );
@@ -399,26 +879,34 @@ function renderDealGif(
       bannerText: isFinal ? `CHIA XONG! LƯỢT: ${starter?.name ?? ''}` : 'ĐANG CHIA BÀI CHO CẢ BÀN...',
       bannerColor: isFinal ? COL_GREEN : COL_GOLD,
       tickerText: isFinal
-        ? `MỖI NGƯỜI CÓ ${state.players[0]?.hand.length ?? 7} LÁ (GỒM 1 DẬP NGÒI) · LƯỢT ĐẦU: ${starter?.name ?? ''}`
+        ? `MỖI NGƯỜI ${state.players[0]?.hand.length ?? 7} LÁ (CÓ 1 DẬP NGÒI) · LƯỢT ĐẦU: ${starter?.name ?? ''}`
         : `ĐANG CHIA BÀI... (${dealtSoFar}/${totalCardsDealt} LÁ)`,
       tickerAccent: isFinal ? COL_GREEN : COL_GOLD,
-      flashSeat: isFinal ? state.currentTurn : f % state.players.length,
+      flashSeat: isFinal ? state.currentTurn : Math.floor(f / 3) % state.players.length,
       flashColor: isFinal ? COL_GREEN : COL_GOLD,
     });
 
-    // Draw crisp flying mini-cards radiating from deck to EVERY player seat!
+    // Silky parabolic card flights radiating from deck to EVERY player seat at 20fps!
     if (!isFinal && vitSprites.card_back) {
       state.players.forEach((p, idx) => {
         const target = getSeatCenter(state, p.seat);
-        const wave = ((f + idx * 2) % 5) / 4; // 0..1 flight progress
+        const wave = ((f + idx * 3) % 9) / 8;
+        const arcLift = Math.round(Math.sin(wave * Math.PI) * -18);
         const fx = Math.round(deckCx + (target.cx - deckCx) * wave);
-        const fy = Math.round(deckCy + (target.cy - deckCy) * wave);
+        const fy = Math.round(deckCy + (target.cy - deckCy) * wave + arcLift);
+        // Subtle trail spark behind each flying card
+        const tx = Math.round(deckCx + (target.cx - deckCx) * Math.max(0, wave - 0.14));
+        const ty = Math.round(deckCy + (target.cy - deckCy) * Math.max(0, wave - 0.14) + arcLift * 0.7);
+        s.fillRect(tx - 1, ty - 1, 3, 3, COL_GOLD);
         s.blitScaled(vitSprites.card_back, fx - 12, fy - 16, 24, 32);
       });
+    } else if (f >= 27 && f < 33) {
+      const target = getSeatCenter(state, state.currentTurn);
+      drawPixelRing(s, target.cx, target.cy, 12 + (f - 27) * 4, COL_GREEN, 1, 20);
     }
 
     s.applyCrtScanlines(20);
-    frames.push({ surface: s, delayMs: isFinal ? 180 : 95 });
+    frames.push({ surface: s, delayMs: FRAME_MS });
   }
 
   return {
@@ -427,14 +915,351 @@ function renderDealGif(
     isAnimated: true,
     width: NATIVE_W * OUTPUT_SCALE,
     height: NATIVE_H * OUTPUT_SCALE,
-    durationMs: 1585,
+    durationMs: totalFrames * FRAME_MS,
     sfxSyncOffsetMs: 0,
+    fps: GIF_FPS,
+    frameCount: totalFrames,
   };
 }
 
 /**
- * Crisp animated PLAY CARD GIF: the exact played card flies from the actor's seat into the center spotlight,
- * displays clearly at full 52x68 crisp pixels, then drops onto the Discard Pile!
+ * Renders the unique bespoke 20fps signature VFX for EVERY single playable card & combo in Vịt Nổ!
+ * Returns optional camera shake offset `[dx, dy]` for high-impact cards.
+ */
+function drawUniqueCardVfx(params: {
+  s: PixelSurface;
+  vitSprites: SpriteLibrary;
+  state: VitNoState;
+  cardId: VitCardId | undefined;
+  cardQty: number;
+  vfxFrame: number; // 0..14 (15 frames = 750ms showcase @ 20fps!)
+  vfxTotal: number;
+  cy: number;
+  deckCx: number;
+  discCx: number;
+  actorPos: { cx: number; cy: number };
+  targetPos: { cx: number; cy: number };
+}): { shakeX: number; shakeY: number } {
+  const {
+    s,
+    vitSprites,
+    cardId,
+    cardQty,
+    vfxFrame,
+    vfxTotal,
+    cy,
+    deckCx,
+    discCx,
+    actorPos,
+    targetPos,
+  } = params;
+  const t = vfxFrame / Math.max(1, vfxTotal - 1); // 0..1
+  let shakeX = 0;
+  let shakeY = 0;
+
+  // === 1) COMBO ĐÔI (×2): Twin cards clash -> snatch claw streaks to victim -> stolen card flies home! ===
+  if (cardQty === 2) {
+    if (vfxFrame < 7) {
+      const p = easeOutCubic(vfxFrame / 6);
+      const bx = Math.round(160 + (targetPos.cx - 160) * p);
+      const by = Math.round(cy + (targetPos.cy - cy) * p);
+      drawPixelLine(s, 160, cy - 4, bx, by - 2, COL_CYAN, 2);
+      drawPixelLine(s, 160, cy + 4, bx, by + 2, COL_GOLD, 2);
+      drawPixelRing(s, bx, by, 6 + vfxFrame, COL_GOLD, 1, 14);
+    } else {
+      const p = easeOutCubic((vfxFrame - 7) / 7);
+      const fx = Math.round(targetPos.cx + (actorPos.cx - targetPos.cx) * p);
+      const fy = Math.round(targetPos.cy + (actorPos.cy - targetPos.cy) * p - Math.sin(p * Math.PI) * 18);
+      drawPixelLine(s, targetPos.cx, targetPos.cy, fx, fy, COL_GOLD, 1);
+      if (vitSprites.card_back) {
+        s.blitScaled(vitSprites.card_back, fx - 12, fy - 16, 24, 32);
+        s.strokeRect(fx - 13, fy - 17, 26, 34, COL_GOLD, 1);
+      }
+    }
+    return { shakeX, shakeY };
+  }
+
+  // === 2) COMBO BA (×3): Royal gold sniper beam locks onto target + ĐÒI BÀI stamp + card summon! ===
+  if (cardQty === 3) {
+    drawPixelLine(s, 160, cy, targetPos.cx, targetPos.cy, COL_GOLD, 3);
+    drawPixelLine(s, 160, cy, targetPos.cx, targetPos.cy, COL_WHITE, 1);
+    const ringR = Math.max(8, Math.round(24 - t * 14));
+    drawPixelRing(s, targetPos.cx, targetPos.cy, ringR, COL_ORANGE, 2, 20);
+    if (vfxFrame >= 5) {
+      const p = easeOutCubic((vfxFrame - 5) / 9);
+      const fx = Math.round(targetPos.cx + (actorPos.cx - targetPos.cx) * p);
+      const fy = Math.round(targetPos.cy + (actorPos.cy - targetPos.cy) * p - Math.sin(p * Math.PI) * 20);
+      if (vitSprites.card_back) {
+        s.blitScaled(vitSprites.card_back, fx - 12, fy - 16, 24, 32);
+        s.strokeRect(fx - 13, fy - 17, 26, 34, COL_ORANGE, 1);
+      }
+    }
+    s.fillRect(126, cy + 36, 68, 12, [38, 22, 8, 244]);
+    s.strokeRect(126, cy + 36, 68, 12, COL_GOLD, 1);
+    s.text('COMBO X3!', 160, cy + 39, COL_GOLD, { align: 'center', shadow: false });
+    return { shakeX, shakeY };
+  }
+
+  // === 3) COMBO NGŨ SẮC (×5): 5 rainbow mini-cards orbit pentagram -> prismatic beam pulls from Discard! ===
+  if (cardQty >= 5) {
+    const rainbow: RGBA[] = [COL_RED, COL_ORANGE, COL_GOLD, COL_GREEN, COL_CYAN];
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2 + vfxFrame * 0.45;
+      const rx = Math.round(160 + Math.cos(a) * 42);
+      const ry = Math.round(cy + Math.sin(a) * 28);
+      s.fillRect(rx - 5, ry - 7, 10, 14, rainbow[i]);
+      s.strokeRect(rx - 5, ry - 7, 10, 14, COL_WHITE, 1);
+    }
+    drawPixelLine(s, discCx, cy, actorPos.cx, actorPos.cy, rainbow[vfxFrame % 5], 2);
+    if (vfxFrame >= 5 && vitSprites.card_back) {
+      const p = easeOutCubic((vfxFrame - 5) / 9);
+      const fx = Math.round(discCx + (actorPos.cx - discCx) * p);
+      const fy = Math.round(cy + (actorPos.cy - cy) * p - Math.sin(p * Math.PI) * 22);
+      s.blitScaled(vitSprites.card_back, fx - 12, fy - 16, 24, 32);
+      s.strokeRect(fx - 13, fy - 17, 26, 34, rainbow[(vfxFrame + 2) % 5], 1);
+    }
+    return { shakeX, shakeY };
+  }
+
+  // === 4) INDIVIDUAL BESPOKE VFX FOR EVERY SINGLE CARD ===
+  switch (cardId) {
+    case 'luon': {
+      // Electric cyan sonic wind-dash streaks + speed afterimages!
+      for (let i = 0; i < 6; i++) {
+        const ly = cy - 28 + i * 11;
+        const lx = Math.round(((vfxFrame * 28 + i * 44) % 240) + 20);
+        const len = 26 + (i % 3) * 14;
+        s.fillRect(lx, ly, len, 2, i % 2 === 0 ? COL_CYAN : COL_WHITE);
+      }
+      drawPixelRing(s, 160, cy, 16 + vfxFrame * 3, COL_CYAN, 1, 24);
+      break;
+    }
+
+    case 'di_don': {
+      // Dual blazing orange-red lightning bolts slamming into the next alive player + shake!
+      drawPixelBolt(s, 160, cy - 6, targetPos.cx, targetPos.cy - 3, COL_ORANGE, vfxFrame, 5);
+      drawPixelBolt(s, 160, cy + 6, targetPos.cx, targetPos.cy + 3, COL_RED, vfxFrame + 3, 5);
+      drawPixelRing(s, targetPos.cx, targetPos.cy, 8 + (vfxFrame % 6) * 4, COL_RED, 2, 18);
+      if (vfxFrame >= 3 && vfxFrame <= 6) {
+        shakeX = vfxFrame % 2 === 0 ? -3 : 3;
+        shakeY = vfxFrame % 2 === 0 ? 2 : -2;
+      }
+      s.fillRect(targetPos.cx - 14, targetPos.cy - 18, 28, 12, [48, 10, 12, 244]);
+      s.strokeRect(targetPos.cx - 14, targetPos.cy - 18, 28, 12, COL_ORANGE, 1);
+      s.text('+2!', targetPos.cx, targetPos.cy - 15, COL_GOLD, { align: 'center', shadow: false });
+      break;
+    }
+
+    case 'chi_dich_danh': {
+      // Crimson sniper laser + shrinking crosshair reticle locked squarely onto victim!
+      drawPixelLine(s, 160, cy, targetPos.cx, targetPos.cy, COL_RED, 2);
+      drawPixelLine(s, 160, cy, targetPos.cx, targetPos.cy, COL_GOLD, 1);
+      const r = Math.max(7, Math.round(28 - t * 20));
+      drawPixelRing(s, targetPos.cx, targetPos.cy, r, COL_RED, 2, 20);
+      s.fillRect(targetPos.cx - r - 4, targetPos.cy, r * 2 + 8, 1, COL_GOLD);
+      s.fillRect(targetPos.cx, targetPos.cy - r - 4, 1, r * 2 + 8, COL_GOLD);
+      if (vfxFrame >= 7 && vfxFrame <= 10) {
+        shakeX = vfxFrame % 2 === 0 ? -2 : 2;
+        shakeY = vfxFrame % 2 === 0 ? -2 : 2;
+      }
+      break;
+    }
+
+    case 'soi_3_la': {
+      // Golden radar beam scanning Draw Pile + 3 glowing mystery card backs fanning out & peeking!
+      drawPixelLine(s, 160, cy, deckCx, cy - 12, COL_GOLD, 1);
+      drawPixelLine(s, 160, cy, deckCx, cy + 12, COL_GOLD, 1);
+      const spread = Math.sin(t * Math.PI); // 0 -> 1 -> 0 fan out & tuck back!
+      for (let i = -1; i <= 1; i++) {
+        const fx = Math.round(deckCx + i * 24 * spread);
+        const fy = Math.round(cy - 18 * spread + Math.abs(i) * 4);
+        if (vitSprites.card_back) {
+          s.blitScaled(vitSprites.card_back, fx - 11, fy - 15, 22, 30);
+          s.strokeRect(fx - 12, fy - 16, 24, 32, COL_GOLD, 1);
+        }
+      }
+      drawPixelRing(s, deckCx, cy - Math.round(14 * spread), 10 + (vfxFrame % 4) * 3, COL_CYAN, 1, 16);
+      break;
+    }
+
+    case 'xep_3_la': {
+      // 3 glowing mystery cards lift above Draw Pile & perform a 3-way circular swap orbit!
+      const lift = Math.sin(t * Math.PI);
+      for (let i = 0; i < 3; i++) {
+        const angle = (i / 3) * Math.PI * 2 + t * Math.PI * 2.5;
+        const ox = Math.round(deckCx + Math.cos(angle) * 22 * lift);
+        const oy = Math.round(cy - 10 * lift + Math.sin(angle) * 12 * lift);
+        if (vitSprites.card_back) {
+          s.blitScaled(vitSprites.card_back, ox - 11, oy - 15, 22, 30);
+          s.strokeRect(ox - 12, oy - 16, 24, 32, i === 0 ? COL_GOLD : COL_CYAN, 1);
+        }
+      }
+      break;
+    }
+
+    case 'xao_tung': {
+      // Draw Pile splits into 2 halves and riffle-shuffles 3× with flying card slivers & dust!
+      const wave = Math.abs(Math.sin(t * Math.PI * 3));
+      const split = Math.round(wave * 20);
+      if (vitSprites.card_back) {
+        s.blitScaled(vitSprites.card_back, deckCx - 20 - split, cy - 26, 36, 48);
+        s.blitScaled(vitSprites.card_back, deckCx - 16 + split, cy - 22, 36, 48);
+      }
+      for (let sp = 0; sp < 6; sp++) {
+        const sx = deckCx + Math.round(Math.sin(vfxFrame * 1.3 + sp) * 26);
+        const sy = cy + Math.round(Math.cos(vfxFrame * 1.7 + sp * 2) * 22);
+        s.fillRect(sx, sy, 3, 2, sp % 2 === 0 ? COL_GOLD : COL_CYAN);
+      }
+      break;
+    }
+
+    case 'xin_deu': {
+      // Golden magnet wave pulls a glowing card silhouette straight from victim to actor!
+      for (let w = 0; w < 3; w++) {
+        const p = (t + w * 0.25) % 1;
+        const rx = Math.round(targetPos.cx + (actorPos.cx - targetPos.cx) * p);
+        const ry = Math.round(targetPos.cy + (actorPos.cy - targetPos.cy) * p);
+        drawPixelRing(s, rx, ry, 5 + w * 2, COL_GOLD, 1, 12);
+      }
+      const pull = easeOutCubic(t);
+      const cx = Math.round(targetPos.cx + (actorPos.cx - targetPos.cx) * pull);
+      const cyP = Math.round(targetPos.cy + (actorPos.cy - targetPos.cy) * pull - Math.sin(pull * Math.PI) * 16);
+      if (vitSprites.card_back) {
+        s.blitScaled(vitSprites.card_back, cx - 11, cyP - 15, 22, 30);
+        s.strokeRect(cx - 12, cyP - 16, 24, 32, COL_GOLD, 1);
+      }
+      break;
+    }
+
+    case 'chay_sap_mat': {
+      // Blazing turbo nitro flames rocketing across the table shattering turn-stack chains!
+      const jetX = Math.round(30 + t * 260);
+      for (let i = 0; i < 7; i++) {
+        const fy = cy - 24 + i * 8;
+        const trailLen = 36 + (i % 3) * 18;
+        s.fillRect(jetX - trailLen, fy, trailLen, 3, i % 2 === 0 ? COL_CYAN : COL_ORANGE);
+        s.fillRect(jetX - 8, fy, 10, 3, COL_WHITE);
+      }
+      drawPixelRing(s, jetX, cy, 12, COL_GOLD, 2, 16);
+      break;
+    }
+
+    case 'dao_chieu': {
+      // Dual neon curved orbital boomerang arrows spinning 360° around center!
+      const baseAngle = t * Math.PI * 2.5;
+      for (let arm = 0; arm < 2; arm++) {
+        const a0 = baseAngle + arm * Math.PI;
+        for (let k = 0; k < 10; k++) {
+          const a = a0 + k * 0.16;
+          const px = Math.round(160 + Math.cos(a) * 38);
+          const py = Math.round(cy + Math.sin(a) * 28);
+          s.fillRect(px - 1, py - 1, 3, 3, arm === 0 ? COL_CYAN : COL_GOLD);
+        }
+        const tipA = a0 + 10 * 0.16;
+        drawPixelDisc(s, Math.round(160 + Math.cos(tipA) * 38), Math.round(cy + Math.sin(tipA) * 28), 3, COL_WHITE);
+      }
+      drawPixelRing(s, 160, cy, 14 + vfxFrame * 2, COL_CYAN, 1, 20);
+      break;
+    }
+
+    case 'moc_day': {
+      // Golden hook reaches underneath the levitating Draw Pile & yanks out the bottom card!
+      const clawT = easeOutCubic(t);
+      const bx = Math.round(deckCx + (actorPos.cx - deckCx) * Math.max(0, (t - 0.35) / 0.65));
+      const by = Math.round(cy + 24 + (actorPos.cy - (cy + 24)) * Math.max(0, (t - 0.35) / 0.65));
+      drawPixelLine(s, actorPos.cx, actorPos.cy, deckCx, cy + 26, COL_GOLD, 2);
+      drawPixelDisc(s, deckCx, cy + 26, 3, COL_ORANGE);
+      if (vitSprites.card_back) {
+        s.blitScaled(vitSprites.card_back, bx - 12, by - 16, 24, 32);
+        s.strokeRect(bx - 13, by - 17, 26, 34, clawT > 0.35 ? COL_GOLD : COL_CYAN, 1);
+      }
+      break;
+    }
+
+    case 'doi_dinh_day': {
+      // Top card (cyan) and bottom card (gold) arc in opposing curves & swap places with mid-air spark!
+      const swapAngle = t * Math.PI;
+      const topX = Math.round(deckCx + Math.sin(swapAngle) * 34);
+      const topY = Math.round(cy - Math.cos(swapAngle) * 26);
+      const botX = Math.round(deckCx - Math.sin(swapAngle) * 34);
+      const botY = Math.round(cy + Math.cos(swapAngle) * 26);
+      if (vitSprites.card_back) {
+        s.blitScaled(vitSprites.card_back, topX - 11, topY - 15, 22, 30);
+        s.strokeRect(topX - 12, topY - 16, 24, 32, COL_CYAN, 1);
+        s.blitScaled(vitSprites.card_back, botX - 11, botY - 15, 22, 30);
+        s.strokeRect(botX - 12, botY - 16, 24, 32, COL_GOLD, 1);
+      }
+      if (vfxFrame >= 6 && vfxFrame <= 9) {
+        drawPixelRing(s, deckCx, cy, 8 + (vfxFrame - 6) * 5, COL_WHITE, 1, 16);
+      }
+      break;
+    }
+
+    case 'dong_thue': {
+      // Spinning golden tax seal rockets onto targetSeat and bursts into gold coins!
+      const p = easeOutCubic(Math.min(1, vfxFrame / 8));
+      const sx = Math.round(160 + (targetPos.cx - 160) * p);
+      const sy = Math.round(cy + (targetPos.cy - cy) * p - Math.sin(p * Math.PI) * 18);
+      drawPixelDisc(s, sx, sy, 6, COL_GOLD);
+      drawPixelRing(s, sx, sy, 8, COL_ORANGE, 1, 14);
+      if (vfxFrame >= 8) {
+        const age = vfxFrame - 8;
+        drawPixelRing(s, targetPos.cx, targetPos.cy, 8 + age * 4, COL_GOLD, 2, 18);
+        for (let c = 0; c < 8; c++) {
+          const a = (c / 8) * Math.PI * 2 + age * 0.25;
+          const cx = Math.round(targetPos.cx + Math.cos(a) * (6 + age * 3));
+          const cyP = Math.round(targetPos.cy + Math.sin(a) * (6 + age * 3));
+          s.fillRect(cx, cyP, 3, 3, c % 2 === 0 ? COL_GOLD : COL_ORANGE);
+        }
+      }
+      break;
+    }
+
+    case 'mu_tam_thoi': {
+      // Purple smoke bomb arcs onto targetSeat & erupts into billowing dark-purple fog + '?' sigils!
+      if (vfxFrame < 7) {
+        const p = easeOutCubic(vfxFrame / 6);
+        const bx = Math.round(160 + (targetPos.cx - 160) * p);
+        const by = Math.round(cy + (targetPos.cy - cy) * p - Math.sin(p * Math.PI) * 24);
+        drawPixelDisc(s, bx, by, 5, COL_PURPLE);
+        s.fillRect(bx - 1, by - 7, 2, 3, COL_GOLD);
+      } else {
+        const age = vfxFrame - 7;
+        for (let k = 0; k < 6; k++) {
+          const a = (k / 6) * Math.PI * 2 + age * 0.2;
+          const cx = Math.round(targetPos.cx + Math.cos(a) * (6 + age * 2.5));
+          const cyP = Math.round(targetPos.cy + Math.sin(a) * (4 + age * 1.8));
+          drawPixelDisc(s, cx, cyP, 5 + (k % 2) * 2, [120, 36, 168, 200]);
+        }
+        s.text('? MÙ ?', targetPos.cx, targetPos.cy - 4, COL_GOLD, { align: 'center' });
+      }
+      break;
+    }
+
+    case 'vit_den': {
+      // Radioactive green Geiger warning strobe!
+      drawPixelRing(s, 160, cy, 18 + vfxFrame * 3, COL_GREEN, 2, 24);
+      if (vfxFrame % 3 === 0) {
+        s.fillRect(0, 0, NATIVE_W, NATIVE_H, [68, 255, 132, 35]);
+      }
+      break;
+    }
+
+    default: {
+      // Clean shimmering burst for blind-wasted street cards or passive cards
+      const ringCol =
+        cardId === 'chong_giap_vit' || cardId === 'dap_ngoi' ? COL_GREEN : COL_MUTED;
+      drawPixelRing(s, 160, cy, 16 + vfxFrame * 2, ringCol, 1, 18);
+      break;
+    }
+  }
+
+  return { shakeX, shakeY };
+}
+
+/**
+ * 20 FPS (30 frames × 50ms = 1,500ms) BESPOKE PLAY CARD & COMBO GIF!
+ * Every single playable card and combo (×2 / ×3 / ×5) has its own unmistakable signature VFX choreography!
  */
 function renderPlayCardGif(
   vitSprites: SpriteLibrary,
@@ -442,60 +1267,105 @@ function renderPlayCardGif(
   state: VitNoState
 ): RenderedVitMedia {
   const frames: GifFrameInput[] = [];
+  const totalFrames = 30; // 30 × 50ms = 1,500ms @ 20 FPS
   const cardId = state.lastVisual.cardId ?? state.discardPile[state.discardPile.length - 1];
   const cardMeta = cardId ? VIT_CARD_CATALOG[cardId] : undefined;
   const cardSpr = cardMeta ? vitSprites[cardMeta.spriteKey] : vitSprites.card_back;
-  const actor = state.players[state.lastVisual.actorSeat] ?? state.players[state.currentTurn];
+  const actorSeat = state.lastVisual.actorSeat ?? state.currentTurn;
+  const actor = state.players[actorSeat] ?? state.players[state.currentTurn];
   const fromPos = getSeatCenter(state, actor?.seat ?? 0);
+  const resolvedTargetSeat =
+    state.lastVisual.targetSeat ?? getNextAliveSeatForVisual(state, actorSeat);
+  const targetPos = getSeatCenter(state, resolvedTargetSeat);
+
   const hasBot = state.players.length > 3;
   const cy = hasBot ? 99 : 112;
+  const deckCx = 36 + Math.floor(CARD_W / 2);
   const discCx = NATIVE_W - 36 - Math.floor(CARD_W / 2);
+  const qty = state.lastVisual.cardQty ?? 1;
 
-  for (let f = 0; f < 11; f++) {
-    const landed = f >= 9;
-    const s = buildBaseTableFrame(vitSprites, sharedSprites, state, {
+  const isTargetedCard = Boolean(
+    qty === 2 ||
+      qty === 3 ||
+      cardId === 'di_don' ||
+      cardId === 'chi_dich_danh' ||
+      cardId === 'xin_deu' ||
+      cardId === 'dong_thue' ||
+      cardId === 'mu_tam_thoi'
+  );
+
+  for (let f = 0; f < totalFrames; f++) {
+    const landed = f >= 25;
+    const inVfx = f >= 8 && f < 23;
+    const deckLift =
+      cardId === 'moc_day' && inVfx
+        ? Math.round(-14 * Math.sin(((f - 8) / 14) * Math.PI))
+        : 0;
+
+    let s = buildBaseTableFrame(vitSprites, sharedSprites, state, {
       hideCenterMascot: !landed,
       hideDiscardTop: !landed,
-      bannerText: cardMeta
-        ? `${actor?.name ?? ''} ĐÁNH: ${cardMeta.name.toUpperCase()}`
-        : state.lastVisual.subtitle ?? 'VỪA ĐÁNH BÀI!',
+      hideDrawPile: cardId === 'xao_tung' && inVfx,
+      deckOffsetY: deckLift,
+      bannerText:
+        qty >= 5
+          ? `${actor?.name ?? ''} TUNG COMBO NGŨ SẮC!`
+          : qty === 3
+            ? `${actor?.name ?? ''} TUNG COMBO BA ×3!`
+            : qty === 2
+              ? `${actor?.name ?? ''} TUNG COMBO ĐÔI ×2!`
+              : cardMeta
+                ? `${actor?.name ?? ''} ĐÁNH: ${cardMeta.name.toUpperCase()}`
+                : state.lastVisual.subtitle ?? 'VỪA ĐÁNH BÀI!',
       bannerColor: state.ninWindow ? COL_PURPLE : COL_GOLD,
       tickerAccent: state.ninWindow ? COL_PURPLE : COL_GOLD,
       flashSeat: actor?.seat,
       flashColor: COL_GOLD,
+      secondaryFlashSeat: isTargetedCard && inVfx ? resolvedTargetSeat : undefined,
+      secondaryFlashColor: cardId === 'mu_tam_thoi' ? COL_PURPLE : COL_RED,
     });
 
     if (!landed && cardSpr) {
       let cx = 160;
       let y = cy;
-      if (f < 3) {
-        const t = (f + 1) / 3;
+      if (f < 8) {
+        const t = easeOutCubic((f + 1) / 8);
         cx = Math.round(fromPos.cx + (160 - fromPos.cx) * t);
-        y = Math.round(fromPos.cy + (cy - fromPos.cy) * t);
-      } else if (f < 7) {
-        // Spotlight hold right in the middle with bright golden aura!
+        y = Math.round(fromPos.cy + (cy - fromPos.cy) * t - Math.sin(t * Math.PI) * 14);
+      } else if (f < 21) {
+        // Spotlight hold right in the middle with vibrant aura!
         cx = 160;
-        y = cy + (f % 2 === 0 ? -1 : 1);
+        y = cy + Math.round(Math.sin((f - 8) * 0.7) * 2);
+        const auraCol =
+          cardMeta?.category === 'attack'
+            ? COL_ORANGE
+            : cardMeta?.category === 'control'
+              ? COL_CYAN
+              : state.ninWindow
+                ? COL_PURPLE
+                : COL_GOLD;
         s.strokeRect(
           cx - Math.floor(CARD_W / 2) - 3,
           y - Math.floor(CARD_H / 2) - 3,
           CARD_W + 6,
           CARD_H + 6,
-          state.ninWindow ? COL_PURPLE : COL_GOLD,
+          auraCol,
           2
         );
       } else {
-        const t = (f - 6) / 3;
+        const t = easeOutCubic((f - 20) / 5);
         cx = Math.round(160 + (discCx - 160) * t);
-        y = cy;
+        y = Math.round(cy - Math.sin(t * Math.PI) * 10);
       }
+
       const drawX = cx - Math.floor(CARD_W / 2);
       const drawY = y - Math.floor(CARD_H / 2);
-      const qty = state.lastVisual.cardQty ?? 1;
       if (qty > 1) {
-        // Subtle stacked card offset behind primary card for combos (x2/x3/x5)
-        s.fillRect(drawX + 3, drawY + 3, CARD_W, CARD_H, [18, 22, 30, 230]);
-        s.strokeRect(drawX + 3, drawY + 3, CARD_W, CARD_H, COL_GOLD, 1);
+        const stackLayers = Math.min(3, qty - 1);
+        for (let st = stackLayers; st >= 1; st--) {
+          s.fillRect(drawX + st * 3, drawY + st * 2, CARD_W, CARD_H, [18, 22, 32, 235]);
+          s.strokeRect(drawX + st * 3, drawY + st * 2, CARD_W, CARD_H, COL_GOLD, 1);
+        }
       }
       s.blit(cardSpr, drawX, drawY);
       if (qty > 1) {
@@ -513,8 +1383,29 @@ function renderPlayCardGif(
       }
     }
 
+    // Overlay the bespoke 20fps card/combo VFX!
+    if (inVfx) {
+      const { shakeX, shakeY } = drawUniqueCardVfx({
+        s,
+        vitSprites,
+        state,
+        cardId,
+        cardQty: qty,
+        vfxFrame: f - 8,
+        vfxTotal: 15,
+        cy,
+        deckCx,
+        discCx,
+        actorPos: fromPos,
+        targetPos,
+      });
+      if (shakeX !== 0 || shakeY !== 0) {
+        s = s.shifted(shakeX, shakeY);
+      }
+    }
+
     s.applyCrtScanlines(20);
-    frames.push({ surface: s, delayMs: f >= 3 && f < 7 ? 130 : 85 });
+    frames.push({ surface: s, delayMs: FRAME_MS });
   }
 
   return {
@@ -523,8 +1414,10 @@ function renderPlayCardGif(
     isAnimated: true,
     width: NATIVE_W * OUTPUT_SCALE,
     height: NATIVE_H * OUTPUT_SCALE,
-    durationMs: 1115,
-    sfxSyncOffsetMs: 180,
+    durationMs: totalFrames * FRAME_MS,
+    sfxSyncOffsetMs: 350,
+    fps: GIF_FPS,
+    frameCount: totalFrames,
   };
 }
 
@@ -533,12 +1426,13 @@ function renderLobbyGif(
   sharedSprites: SpriteLibrary,
   state: VitNoState
 ): RenderedVitMedia {
+  const totalFrames = 20; // 20 × 50ms = 1,000ms @ 20 FPS
   const frames: GifFrameInput[] = [];
-  for (let f = 0; f < 10; f++) {
+  for (let f = 0; f < totalFrames; f++) {
     const s = new PixelSurface(NATIVE_W, NATIVE_H, [12, 10, 18, 255]);
     if (vitSprites.bg_vitno_lobby) s.blit(vitSprites.bg_vitno_lobby, 0, 0);
 
-    const bob = Math.round(Math.sin((f / 10) * Math.PI * 2) * 3);
+    const bob = Math.round(Math.sin((f / totalFrames) * Math.PI * 2) * 3);
     s.text('SÒNG VỊT NỔ', 160, 16, COL_GOLD, { scale: 2, align: 'center' });
     const bombs = Math.max(1, Math.max(2, state.players.length) - 1);
     const modeSub = [
@@ -585,12 +1479,12 @@ function renderLobbyGif(
     drawBottomBar(
       s,
       state.players.length >= 2
-        ? 'ĐỦ NGƯỜI RỒI! BẤM BẮT ĐẦU VÁN ĐỂ CHIA BÀI'
+        ? 'ĐỦ NGƯỜI RỒI! BẤM BẮT ĐẦU VÁN ĐỂ QUAY LƯỢT ĐẦU'
         : 'BẤM THAM GIA HOẶC THÊM VỊT MÁY ĐỂ BẮT ĐẦU',
       COL_GOLD
     );
     s.applyCrtScanlines(20);
-    frames.push({ surface: s, delayMs: 120 });
+    frames.push({ surface: s, delayMs: FRAME_MS });
   }
 
   return {
@@ -599,8 +1493,10 @@ function renderLobbyGif(
     isAnimated: true,
     width: NATIVE_W * OUTPUT_SCALE,
     height: NATIVE_H * OUTPUT_SCALE,
-    durationMs: 1200,
+    durationMs: totalFrames * FRAME_MS,
     sfxSyncOffsetMs: 0,
+    fps: GIF_FPS,
+    frameCount: totalFrames,
   };
 }
 
@@ -609,6 +1505,7 @@ function renderDrawSafeGif(
   sharedSprites: SpriteLibrary,
   state: VitNoState
 ): RenderedVitMedia {
+  const totalFrames = 24; // 24 × 50ms = 1,200ms @ 20 FPS
   const frames: GifFrameInput[] = [];
   const hasBot = state.players.length > 3;
   const cy = hasBot ? 99 : 112;
@@ -616,8 +1513,8 @@ function renderDrawSafeGif(
   const drawer = state.players[state.lastVisual.actorSeat] ?? state.players[state.currentTurn];
   const seatCenter = getSeatCenter(state, drawer?.seat ?? 0);
 
-  for (let f = 0; f < 10; f++) {
-    const reached = f >= 5;
+  for (let f = 0; f < totalFrames; f++) {
+    const reached = f >= 12;
     const s = buildBaseTableFrame(vitSprites, sharedSprites, state, {
       hideCenterMascot: true,
       bannerText: reached ? `${drawer?.name ?? ''} RÚT AN TOÀN! +1 LÁ` : `${drawer?.name ?? ''} ĐANG RÚT BÀI...`,
@@ -627,16 +1524,24 @@ function renderDrawSafeGif(
       flashColor: COL_GREEN,
     });
     if (!reached && vitSprites.card_back) {
-      const t = (f + 1) / 5;
+      const t = easeOutCubic((f + 1) / 12);
+      const lift = Math.round(Math.sin(t * Math.PI) * -18);
       const fx = Math.round(deckCx + (seatCenter.cx - deckCx) * t);
-      const fy = Math.round(cy + (seatCenter.cy - cy) * t);
+      const fy = Math.round(cy + (seatCenter.cy - cy) * t + lift);
       s.blitScaled(vitSprites.card_back, fx - 18, fy - 24, 36, 48);
-    } else if (vitSprites.duck_mascot_safe) {
-      const bounce = f % 2 === 0 ? -2 : 0;
-      s.blitCentered(vitSprites.duck_mascot_safe, 160, cy + bounce, 1);
+      s.strokeRect(fx - 19, fy - 25, 38, 50, COL_CYAN, 1);
+    } else {
+      const age = f - 12;
+      if (age < 8) {
+        drawPixelRing(s, seatCenter.cx, seatCenter.cy, 10 + age * 4, COL_GREEN, 1, 18);
+      }
+      if (vitSprites.duck_mascot_safe) {
+        const bounce = Math.round(Math.sin(age * 0.65) * 3);
+        s.blitCentered(vitSprites.duck_mascot_safe, 160, cy + bounce, 1);
+      }
     }
     s.applyCrtScanlines(20);
-    frames.push({ surface: s, delayMs: 90 });
+    frames.push({ surface: s, delayMs: FRAME_MS });
   }
 
   return {
@@ -645,8 +1550,10 @@ function renderDrawSafeGif(
     isAnimated: true,
     width: NATIVE_W * OUTPUT_SCALE,
     height: NATIVE_H * OUTPUT_SCALE,
-    durationMs: 900,
-    sfxSyncOffsetMs: 80,
+    durationMs: totalFrames * FRAME_MS,
+    sfxSyncOffsetMs: 100,
+    fps: GIF_FPS,
+    frameCount: totalFrames,
   };
 }
 
@@ -659,9 +1566,10 @@ function renderBoomGif(
   const bombSprite = isNuke ? vitSprites.card_vit_den : vitSprites.card_vit_no;
   const hasBot = state.players.length > 3;
   const cy = hasBot ? 99 : 112;
+  const totalFrames = 36; // 36 × 50ms = 1,800ms @ 20 FPS
   const frames: GifFrameInput[] = [];
 
-  for (let f = 0; f < 14; f++) {
+  for (let f = 0; f < totalFrames; f++) {
     let s = buildBaseTableFrame(vitSprites, sharedSprites, state, {
       hideCenterMascot: true,
       bannerText: isNuke ? 'VỊT ĐEN HẠT NHÂN NỔ!' : 'VỊT NỔ PHÁT NỔ!',
@@ -670,25 +1578,47 @@ function renderBoomGif(
       flashSeat: state.lastVisual.actorSeat,
       flashColor: COL_RED,
     });
-    if (f < 4 && bombSprite) {
-      s.blitCentered(bombSprite, 160, cy, 1);
+
+    if (f < 10 && bombSprite) {
+      // Rapid fuse-spark tension jitter before detonation!
+      const jitter = f >= 5 ? (f % 2 === 0 ? -2 : 2) : 0;
+      const scale = 1 + f * 0.025;
+      s.blitCentered(bombSprite, 160 + jitter, cy, scale);
       if (f % 2 === 1) {
-        s.strokeRect(160 - 28, cy - 36, 56, 72, isNuke ? COL_GREEN : COL_RED, 2);
+        s.strokeRect(160 - 30, cy - 36, 60, 72, isNuke ? COL_GREEN : COL_RED, 2);
       }
-    } else if (f < 9) {
-      const boomSpr = f < 7 ? vitSprites.vfx_boom_1 : vitSprites.vfx_boom_2;
-      if (boomSpr) s.blitCentered(boomSpr, 160, cy, 1.05 + (f - 4) * 0.1);
-      if (f === 4 || f === 5) {
-        s.fillRect(0, 0, NATIVE_W, NATIVE_H, isNuke ? [120, 255, 110, 95] : [255, 220, 140, 105]);
+      drawPixelRing(s, 160, cy, 24 - f * 2, isNuke ? COL_GREEN : COL_GOLD, 1, 20);
+    } else if (f < 24) {
+      const age = f - 10;
+      const boomSpr = age < 7 ? vitSprites.vfx_boom_1 : vitSprites.vfx_boom_2;
+      if (boomSpr) s.blitCentered(boomSpr, 160, cy, 1.0 + age * 0.055);
+      drawPixelRing(s, 160, cy, 12 + age * 7, isNuke ? COL_GREEN : COL_ORANGE, 2, 28);
+      for (let d = 0; d < 10; d++) {
+        const a = (d / 10) * Math.PI * 2 + age * 0.15;
+        const dist = 10 + age * 5.2;
+        const px = Math.round(160 + Math.cos(a) * dist);
+        const py = Math.round(cy + Math.sin(a) * dist);
+        s.fillRect(px, py, 3, 3, isNuke ? COL_GREEN : d % 2 === 0 ? COL_GOLD : COL_RED);
       }
-      const dx = (f % 2 === 0 ? 1 : -1) * Math.max(1, 9 - f);
-      const dy = (f % 2 === 0 ? -1 : 1) * 3;
-      s = s.shifted(dx, dy);
+      if (age < 4) {
+        s.fillRect(
+          0,
+          0,
+          NATIVE_W,
+          NATIVE_H,
+          isNuke ? [120, 255, 110, 120 - age * 25] : [255, 220, 140, 130 - age * 28]
+        );
+      }
+      if (age < 9) {
+        const amp = Math.max(1, 5 - Math.floor(age / 2));
+        s = s.shifted(age % 2 === 0 ? amp : -amp, age % 2 === 0 ? -3 : 3);
+      }
     } else if (vitSprites.duck_mascot_boom) {
-      s.blitCentered(vitSprites.duck_mascot_boom, 160, cy, 1);
+      const wobble = Math.round(Math.sin((f - 24) * 0.5) * 2);
+      s.blitCentered(vitSprites.duck_mascot_boom, 160 + wobble, cy, 1);
     }
     s.applyCrtScanlines(22);
-    frames.push({ surface: s, delayMs: 85 });
+    frames.push({ surface: s, delayMs: FRAME_MS });
   }
 
   return {
@@ -697,8 +1627,10 @@ function renderBoomGif(
     isAnimated: true,
     width: NATIVE_W * OUTPUT_SCALE,
     height: NATIVE_H * OUTPUT_SCALE,
-    durationMs: 1190,
-    sfxSyncOffsetMs: 340,
+    durationMs: totalFrames * FRAME_MS,
+    sfxSyncOffsetMs: 500, // Exact frame 10 impact!
+    fps: GIF_FPS,
+    frameCount: totalFrames,
   };
 }
 
@@ -709,30 +1641,39 @@ function renderDefuseGif(
 ): RenderedVitMedia {
   const hasBot = state.players.length > 3;
   const cy = hasBot ? 99 : 112;
+  const totalFrames = 30; // 30 × 50ms = 1,500ms @ 20 FPS
   const frames: GifFrameInput[] = [];
 
-  for (let f = 0; f < 12; f++) {
+  for (let f = 0; f < totalFrames; f++) {
     const s = buildBaseTableFrame(vitSprites, sharedSprites, state, {
       hideCenterMascot: true,
-      bannerText: f < 5 ? 'DẬP NGÒI CỨU NGUY!' : 'GỠ VỊT NỔ THÀNH CÔNG!',
+      bannerText: f < 12 ? 'DẬP NGÒI CỨU NGUY!' : 'GỠ VỊT NỔ THÀNH CÔNG!',
       bannerColor: COL_GREEN,
       tickerAccent: COL_GREEN,
       flashSeat: state.lastVisual.actorSeat,
       flashColor: COL_GREEN,
     });
-    if (f < 5) {
-      if (vitSprites.card_vit_no) s.blitCentered(vitSprites.card_vit_no, 136, cy, 1);
-      if (vitSprites.card_dap_ngoi) s.blitCentered(vitSprites.card_dap_ngoi, 186 - f * 5, cy, 1);
-    } else if (f < 9) {
-      if (vitSprites.vfx_defuse_spark) {
-        s.blitCentered(vitSprites.vfx_defuse_spark, 160, cy, 1 + (f - 5) * 0.12);
+    if (f < 12) {
+      const p = easeOutCubic(f / 11);
+      if (vitSprites.card_vit_no) s.blitCentered(vitSprites.card_vit_no, 134, cy, 1);
+      if (vitSprites.card_dap_ngoi) {
+        s.blitCentered(vitSprites.card_dap_ngoi, Math.round(202 - p * 46), cy, 1);
       }
-      if (f === 5) s.fillRect(0, 0, NATIVE_W, NATIVE_H, [120, 255, 170, 75]);
+      // Sparking fuse warning
+      s.fillRect(148 + (f % 3), cy - 26 + (f % 2), 3, 3, f % 2 === 0 ? COL_RED : COL_GOLD);
+    } else if (f < 21) {
+      const age = f - 12;
+      if (vitSprites.vfx_defuse_spark) {
+        s.blitCentered(vitSprites.vfx_defuse_spark, 160, cy, 0.95 + age * 0.08);
+      }
+      drawPixelRing(s, 160, cy, 10 + age * 5, COL_GREEN, 2, 22);
+      if (age < 2) s.fillRect(0, 0, NATIVE_W, NATIVE_H, [120, 255, 170, 85]);
     } else if (vitSprites.duck_mascot_safe) {
-      s.blitCentered(vitSprites.duck_mascot_safe, 160, cy, 1);
+      const bounce = Math.round(Math.sin((f - 21) * 0.7) * 3);
+      s.blitCentered(vitSprites.duck_mascot_safe, 160, cy + bounce, 1);
     }
     s.applyCrtScanlines(20);
-    frames.push({ surface: s, delayMs: 85 });
+    frames.push({ surface: s, delayMs: FRAME_MS });
   }
 
   return {
@@ -741,8 +1682,10 @@ function renderDefuseGif(
     isAnimated: true,
     width: NATIVE_W * OUTPUT_SCALE,
     height: NATIVE_H * OUTPUT_SCALE,
-    durationMs: 1020,
-    sfxSyncOffsetMs: 425,
+    durationMs: totalFrames * FRAME_MS,
+    sfxSyncOffsetMs: 600, // Exact frame 12 snip impact!
+    fps: GIF_FPS,
+    frameCount: totalFrames,
   };
 }
 
@@ -754,24 +1697,34 @@ function renderNinFlashGif(
   const hasBot = state.players.length > 3;
   const cy = hasBot ? 99 : 112;
   const count = state.lastVisual.ninCount ?? 1;
+  const totalFrames = 24; // 24 × 50ms = 1,200ms @ 20 FPS
   const frames: GifFrameInput[] = [];
 
-  for (let f = 0; f < 10; f++) {
+  for (let f = 0; f < totalFrames; f++) {
     let s = buildBaseTableFrame(vitSprites, sharedSprites, state, {
       hideCenterMascot: true,
       bannerText: count % 2 === 1 ? `NÍN! ×${count} — HỦY LÁ VỪA ĐÁNH!` : `NÍN CHỒNG ×${count} — ĐÁNH TIẾP!`,
       bannerColor: COL_PURPLE,
       tickerAccent: COL_PURPLE,
+      flashSeat: state.lastVisual.actorSeat,
+      flashColor: COL_PURPLE,
     });
-    if (vitSprites.vfx_nin_stamp) {
-      s.blitCentered(vitSprites.vfx_nin_stamp, 160, cy, 1);
+
+    const slamScale = f < 5 ? 1.45 - f * 0.1 : 1 + Math.sin(f * 0.45) * 0.03;
+    if (f < 8) {
+      drawPixelBolt(s, 70, cy - 35, 250, cy + 35, COL_PURPLE, f, 6);
+      drawPixelRing(s, 160, cy, 14 + f * 6, COL_PURPLE, 2, 24);
     }
-    if (f < 2) {
-      s.fillRect(0, 0, NATIVE_W, NATIVE_H, [204, 82, 255, 80]);
-      s = s.shifted(f === 0 ? -4 : 4, f === 0 ? -2 : 2);
+    if (vitSprites.vfx_nin_stamp) {
+      s.blitCentered(vitSprites.vfx_nin_stamp, 160, cy, slamScale);
+    }
+    if (f < 4) {
+      s.fillRect(0, 0, NATIVE_W, NATIVE_H, [204, 82, 255, 95 - f * 20]);
+      const amp = 4 - f;
+      s = s.shifted(f % 2 === 0 ? -amp : amp, f % 2 === 0 ? -2 : 2);
     }
     s.applyCrtScanlines(22);
-    frames.push({ surface: s, delayMs: 85 });
+    frames.push({ surface: s, delayMs: FRAME_MS });
   }
 
   return {
@@ -780,8 +1733,10 @@ function renderNinFlashGif(
     isAnimated: true,
     width: NATIVE_W * OUTPUT_SCALE,
     height: NATIVE_H * OUTPUT_SCALE,
-    durationMs: 850,
+    durationMs: totalFrames * FRAME_MS,
     sfxSyncOffsetMs: 0,
+    fps: GIF_FPS,
+    frameCount: totalFrames,
   };
 }
 
@@ -793,37 +1748,50 @@ function renderLastChanceGif(
   const survived = state.lastVisual.kind === 'last_chance_win';
   const hasBot = state.players.length > 3;
   const cy = hasBot ? 99 : 112;
+  const totalFrames = 40; // 40 × 50ms = 2,000ms @ 20 FPS
+  const impactFrame = 24;
   const frames: GifFrameInput[] = [];
 
-  for (let f = 0; f < 16; f++) {
+  for (let f = 0; f < totalFrames; f++) {
     let s = buildBaseTableFrame(vitSprites, sharedSprites, state, {
       hideCenterMascot: true,
       bannerText:
-        f < 10
+        f < impactFrame
           ? 'QUAY CỨU NGUY 1/6...'
           : survived
             ? 'THOÁT NỔ THẦN KỲ 1/6!'
             : 'TRƯỢT 1/6 — VỊT NỔ!',
-      bannerColor: f < 10 ? COL_GOLD : survived ? COL_GREEN : COL_RED,
-      tickerAccent: survived ? COL_GREEN : COL_RED,
+      bannerColor: f < impactFrame ? COL_GOLD : survived ? COL_GREEN : COL_RED,
+      tickerAccent: f < impactFrame ? COL_GOLD : survived ? COL_GREEN : COL_RED,
+      flashSeat: f >= impactFrame ? state.lastVisual.actorSeat : undefined,
+      flashColor: survived ? COL_GREEN : COL_RED,
     });
 
-    if (f < 10 && vitSprites.vfx_revolver_cylinder) {
-      const angle = (f / 9) * Math.PI * 3 + (survived ? 0 : Math.PI / 3);
+    if (f < impactFrame && vitSprites.vfx_revolver_cylinder) {
+      const spinT = easeOutCubic(f / (impactFrame - 1));
+      const angle = spinT * Math.PI * 5 + (survived ? 0 : Math.PI / 3);
       s.blitCenteredRotated(vitSprites.vfx_revolver_cylinder, 160, cy, angle, 1.15);
+      drawPixelRing(s, 160, cy, 28, f >= 18 ? COL_RED : COL_GOLD, 1, 20);
     } else if (survived) {
-      if (vitSprites.duck_mascot_safe) s.blitCentered(vitSprites.duck_mascot_safe, 160, cy, 1);
-      if (f === 10) s.fillRect(0, 0, NATIVE_W, NATIVE_H, [80, 255, 140, 80]);
+      const age = f - impactFrame;
+      if (age < 10) drawPixelRing(s, 160, cy, 12 + age * 5, COL_GREEN, 2, 24);
+      if (vitSprites.duck_mascot_safe) {
+        s.blitCentered(vitSprites.duck_mascot_safe, 160, cy + Math.round(Math.sin(age * 0.6) * 3), 1);
+      }
+      if (age < 3) s.fillRect(0, 0, NATIVE_W, NATIVE_H, [80, 255, 140, 95 - age * 28]);
     } else {
-      const boomSpr = f < 13 ? vitSprites.vfx_boom_1 : vitSprites.duck_mascot_boom;
-      if (boomSpr) s.blitCentered(boomSpr, 160, cy, f < 13 ? 1.2 : 1);
-      if (f === 10 || f === 11) {
-        s.fillRect(0, 0, NATIVE_W, NATIVE_H, [255, 68, 72, 95]);
-        s = s.shifted(f === 10 ? -5 : 5, 3);
+      const age = f - impactFrame;
+      const boomSpr = age < 8 ? vitSprites.vfx_boom_1 : vitSprites.duck_mascot_boom;
+      if (boomSpr) s.blitCentered(boomSpr, 160, cy, age < 8 ? 1.1 + age * 0.06 : 1);
+      if (age < 8) drawPixelRing(s, 160, cy, 12 + age * 6, COL_RED, 2, 24);
+      if (age < 5) {
+        s.fillRect(0, 0, NATIVE_W, NATIVE_H, [255, 68, 72, 110 - age * 20]);
+        const amp = 5 - age;
+        s = s.shifted(age % 2 === 0 ? -amp : amp, 3);
       }
     }
     s.applyCrtScanlines(22);
-    frames.push({ surface: s, delayMs: 80 });
+    frames.push({ surface: s, delayMs: FRAME_MS });
   }
 
   return {
@@ -832,8 +1800,10 @@ function renderLastChanceGif(
     isAnimated: true,
     width: NATIVE_W * OUTPUT_SCALE,
     height: NATIVE_H * OUTPUT_SCALE,
-    durationMs: 1280,
-    sfxSyncOffsetMs: 800,
+    durationMs: totalFrames * FRAME_MS,
+    sfxSyncOffsetMs: impactFrame * FRAME_MS,
+    fps: GIF_FPS,
+    frameCount: totalFrames,
   };
 }
 
@@ -843,13 +1813,22 @@ function renderVictoryGif(
   state: VitNoState
 ): RenderedVitMedia {
   const winner = state.players[state.winnerSeat ?? 0] ?? state.players[0];
+  const totalFrames = 24; // 24 × 50ms = 1,200ms @ 20 FPS
   const frames: GifFrameInput[] = [];
+  const colors: RGBA[] = [COL_GOLD, COL_GREEN, COL_CYAN, COL_ORANGE, COL_PURPLE];
 
-  for (let f = 0; f < 10; f++) {
+  for (let f = 0; f < totalFrames; f++) {
     const s = new PixelSurface(NATIVE_W, NATIVE_H, [16, 12, 8, 255]);
     if (vitSprites.bg_vitno_victory) s.blit(vitSprites.bg_vitno_victory, 0, 0);
 
-    const bob = Math.round(Math.sin((f / 10) * Math.PI * 2) * 3);
+    // Falling celebratory pixel confetti loop
+    for (let c = 0; c < 18; c++) {
+      const cx = (c * 23 + f * 3) % NATIVE_W;
+      const cyP = (c * 19 + f * 7) % (NATIVE_H - 24);
+      s.fillRect(cx, cyP, 2, 2, colors[c % colors.length]);
+    }
+
+    const bob = Math.round(Math.sin((f / totalFrames) * Math.PI * 2) * 3);
     s.text('VÔ ĐỊCH VỊT NỔ!', 160, 18, COL_GOLD, { scale: 2, align: 'center' });
 
     const av = getSharedAvatar(sharedSprites, winner.avatarSprite);
@@ -871,7 +1850,7 @@ function renderVictoryGif(
 
     drawBottomBar(s, 'BẤM CHƠI LẠI ĐỂ MỞ VÁN MỚI HOẶC ĐÓNG BÀN', COL_GOLD);
     s.applyCrtScanlines(18);
-    frames.push({ surface: s, delayMs: 120 });
+    frames.push({ surface: s, delayMs: FRAME_MS });
   }
 
   return {
@@ -880,13 +1859,15 @@ function renderVictoryGif(
     isAnimated: true,
     width: NATIVE_W * OUTPUT_SCALE,
     height: NATIVE_H * OUTPUT_SCALE,
-    durationMs: 1200,
+    durationMs: totalFrames * FRAME_MS,
     sfxSyncOffsetMs: 0,
+    fps: GIF_FPS,
+    frameCount: totalFrames,
   };
 }
 
 /**
- * Main entry point: renders the 640x400 full-width Vịt Nổ board (GIF for animations, crisp PNG for static).
+ * Main entry point: renders the 640x400 full-width Vịt Nổ board (20fps GIF for animations, crisp PNG for static).
  */
 export function renderVitNoBoard(
   state: VitNoState,
@@ -904,6 +1885,8 @@ export function renderVitNoBoard(
 
   if (!opts?.forceStatic) {
     switch (state.lastVisual.kind) {
+      case 'first_turn':
+        return renderFirstTurnRouletteGif(vitSprites, sharedSprites, state);
       case 'deal':
         return renderDealGif(vitSprites, sharedSprites, state);
       case 'play_card':
@@ -936,6 +1919,8 @@ export function renderVitNoBoard(
     height: NATIVE_H * OUTPUT_SCALE,
     durationMs: 0,
     sfxSyncOffsetMs: 0,
+    fps: 0,
+    frameCount: 1,
   };
 }
 

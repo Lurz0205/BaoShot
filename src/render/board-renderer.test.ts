@@ -163,8 +163,20 @@ test('Play-once GIFs (reload, round_clear, fire_live, fire_blank, item_use) vs l
   const lobbyMedia = renderGameBoard(state);
   assertGifPlayback(lobbyMedia, 'lobby', true, 14);
 
-  // Ready -> Public Item Deal + Extended Hardcore Reload Shuffle plays ONCE at 20 FPS (>= 6.5s)!
+  // Ready -> Stage 1: 7.2s 20 FPS Cinematic First-Turn Randomizer Roulette plays ONCE (>= 7000ms)!
   setPlayerNameAndReady(state, 'u1', 'Quân Pro', () => 0.4);
+  assert.equal(state.lastVisual.kind, 'first_turn');
+  const firstTurnMedia = renderGameBoard(state);
+  assertGifPlayback(firstTurnMedia, 'first_turn', false, 140);
+  assert.equal(firstTurnMedia.fps, 20, `first_turn must be 20fps, got ${firstTurnMedia.fps}`);
+  assert.ok(
+    firstTurnMedia.durationMs >= 7000,
+    `first_turn roulette must be >= 7000ms, got ${firstTurnMedia.durationMs}`
+  );
+
+  // Stage 2: Public Item Deal + Extended Hardcore Reload Shuffle plays ONCE at 20 FPS (>= 6.5s)!
+  applyPendingTransition(state, () => 0.4);
+  assert.equal(state.lastVisual.kind, 'reload');
   const reloadMedia = renderGameBoard(state);
   assertGifPlayback(reloadMedia, 'reload_shuffle', false, 130);
   assert.equal(reloadMedia.fps, 20, `reload_shuffle must be 20fps, got ${reloadMedia.fps}`);
@@ -316,7 +328,7 @@ test('Enlarged direct-attachment board (embeds: []), 4P Multi, Rank Profile Card
     `Streamlined combat header should be <= 4 lines, got ${headerLines.length}`
   );
   const expectedTurnName = multi.players[multi.currentTurn].name.toUpperCase();
-  assert.ok(multiPayload.content.includes(`LƯỢT ${expectedTurnName}`));
+  assert.ok(multiPayload.content.includes(`LƯỢT CỦA ${expectedTurnName}`));
   // Hardcore no-spoiler guarantee: combat header must ONLY show total unknown shells, NEVER Red/Blue counts!
   assert.equal(
     multiPayload.content.includes('px_shell_live'),
